@@ -14,13 +14,13 @@ RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.10.7 /uv /uvx /bin/
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml README.md uv.loc[k] ./
 COPY src ./src
 # git-credentials is a BuildKit secret in git credential-store format. It is never copied
 # into an image layer. Corporate proxy and CA configuration are supplied by the host.
 RUN --mount=type=secret,id=git_credentials,required=false \
     git config --global credential.helper 'store --file=/run/secrets/git_credentials' \
-    && uv sync --locked --extra ui --no-dev
+    && if [ -f uv.lock ]; then uv sync --locked --extra ui --no-dev; else uv sync --extra ui --no-dev; fi
 
 FROM python:3.13-slim AS runtime
 WORKDIR /app
@@ -29,7 +29,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     VG2C_DATA_DIR=/data
 RUN groupadd --gid 10001 vg2c \
     && useradd --uid 10001 --gid vg2c --create-home --home-dir /app vg2c \
-    && mkdir /data \
+    && mkdir -p /data/workspaces /data/client /data/tmp /app/client \
     && chown -R vg2c:vg2c /app /data
 COPY --from=builder --chown=vg2c:vg2c /app/.venv /app/.venv
 COPY --chown=vg2c:vg2c src ./src

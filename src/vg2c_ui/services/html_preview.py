@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
-from vg2c.workflow import EffectiveDocument
 from vg2c.utilities.html_report import HtmlReport
+from vg2c.workflow import EffectiveDocument
 
 
 @dataclass(frozen=True, slots=True)

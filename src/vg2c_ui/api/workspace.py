@@ -24,6 +24,7 @@ from vg2c_ui.services.workspaces import (
     WorkspacePathError,
     get_workspace,
     get_workspace_manager,
+    unlink_path_async,
 )
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
@@ -76,8 +77,8 @@ def list_workspace_files(request: Request) -> list[WorkspaceFileView]:
 @router.post("/files", response_model=list[WorkspaceFileView])
 async def upload_workspace_files(
     request: Request,
-    files: list[UploadFile] = File(...),
-    paths: list[str] = Form(...),
+    files: list[UploadFile] = File(...),  # noqa: B008
+    paths: list[str] = Form(...),  # noqa: B008
 ) -> list[WorkspaceFileView]:
     if len(files) != len(paths):
         raise HTTPException(
@@ -116,8 +117,10 @@ def download_workspace_file(file_path: str, request: Request) -> FileResponse:
 def download_workspace_archive(request: Request) -> FileResponse:
     manager = get_workspace_manager(request)
     workspace = get_workspace(request)
+    tmp_dir = manager.root.parent / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
-        prefix="vg2c-workspace-", suffix=".zip", delete=False
+        dir=tmp_dir, prefix="vg2c-workspace-", suffix=".zip", delete=False
     )
     archive_path = Path(handle.name)
     handle.close()
@@ -137,7 +140,7 @@ def download_workspace_archive(request: Request) -> FileResponse:
         archive_path,
         filename="vg2c-workspace.zip",
         media_type="application/zip",
-        background=BackgroundTask(archive_path.unlink, missing_ok=True),
+        background=BackgroundTask(unlink_path_async, archive_path),
     )
 
 

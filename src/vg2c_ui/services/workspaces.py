@@ -12,7 +12,10 @@ from typing import Literal, Protocol
 
 from fastapi import HTTPException, UploadFile
 
+from vg2c.cli import SOURCE_SUFFIXES
+
 WorkspaceFileRole = Literal["source", "data", "generated"]
+SPF_EXTRA_SUFFIXES = (".vgq", ".vge", ".vgec", ".spf")
 
 
 class WorkspacePathError(ValueError):
@@ -45,12 +48,21 @@ class DisabledExecutionService:
         raise RuntimeError("Generated workflow execution is disabled for this deployment.")
 
 
+async def unlink_path_async(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
 class WorkspaceManager:
     """Own anonymous, cookie-scoped workspaces under one persistent data root."""
 
     cookie_name = "vg2c_workspace"
-    allowed_upload_suffixes = {".txt", ".csv", ".tab", ".dat", ".xlsx", ".xls", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
-    translation_source_suffixes = {".txt"}
+    translation_source_suffixes = set(SOURCE_SUFFIXES)
+    allowed_upload_suffixes = {
+        *SOURCE_SUFFIXES,
+        *SPF_EXTRA_SUFFIXES,
+        ".csv", ".tab", ".dat", ".xlsx", ".xls",
+        ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    }
 
     def __init__(
         self,
@@ -71,6 +83,16 @@ class WorkspaceManager:
         self.max_workspace_bytes = max_workspace_bytes
         self._next_cleanup = 0.0
         self._lock = threading.Lock()
+
+    def set_session_cookie(self, response, workspace_id: str) -> None:
+        response.set_cookie(
+            key=self.cookie_name,
+            value=workspace_id,
+            max_age=self.retention_seconds,
+            httponly=True,
+            samesite="lax",
+            secure=os.getenv("VG2C_COOKIE_SECURE", "false").lower() == "true",
+        )
 
     def resolve_or_create(self, workspace_id: str | None) -> tuple[Workspace, bool]:
         if workspace_id and _valid_workspace_id(workspace_id):
@@ -119,36 +141,82 @@ class WorkspaceManager:
             raise WorkspacePathError("Path is outside this workspace.")
         return candidate
 
-    async def save_upload(
-        self, workspace: Workspace, upload: UploadFile, relative_path: str
-    ) -> WorkspaceFile:
+    def _prepare_input_target(
+        self, workspace: Workspace, relative_path: str, *, overwrite: bool
+    ) -> tuple[PurePosixPath, Path, Path, int]:
         relative = _safe_relative_path(relative_path)
         if Path(relative.name).suffix.lower() not in self.allowed_upload_suffixes:
             raise WorkspacePathError("Only VG2 text and supported data files may be uploaded.")
-        existing = self.list_files(workspace, prefix="inputs")
-        existing_size = sum(item.size_bytes for item in self.list_files(workspace))
+        all_files = self.list_files(workspace)
+        input_count = sum(1 for item in all_files if item.path.startswith("inputs/"))
         target_relative = PurePosixPath("inputs") / relative
         target = self.resolve_file(workspace, target_relative.as_posix())
-        if not target.exists() and len(existing) >= self.max_file_count:
+        target_exists = target.exists()
+        if target_exists and not overwrite:
+            raise WorkspacePathError(f"A file already exists at {relative.as_posix()}.")
+        if not target_exists and input_count >= self.max_file_count:
             raise WorkspacePathError("Workspace upload file limit reached.")
+        prior_size = target.stat().st_size if target_exists else 0
+        existing_size = sum(item.size_bytes for item in all_files) - prior_size
         target.parent.mkdir(parents=True, exist_ok=True)
-        written = 0
-        try:
-            with target.open("xb") as handle:
-                while chunk := await upload.read(1024 * 1024):
-                    written += len(chunk)
-                    if written > self.max_upload_bytes:
-                        raise WorkspacePathError("Uploaded file exceeds the workspace upload limit.")
-                    if existing_size + written > self.max_workspace_bytes:
-                        raise WorkspacePathError("Workspace storage limit reached.")
-                    handle.write(chunk)
-        except FileExistsError as exc:
-            raise WorkspacePathError(f"A file already exists at {relative.as_posix()}.") from exc
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
+        tmp_target = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex}")
+        return target_relative, target, tmp_target, existing_size
+
+    def _write_upload_chunk(self, handle, chunk: bytes, written: int, existing_size: int) -> int:
+        written += len(chunk)
+        if written > self.max_upload_bytes:
+            raise WorkspacePathError("Uploaded file exceeds the workspace upload limit.")
+        if existing_size + written > self.max_workspace_bytes:
+            raise WorkspacePathError("Workspace storage limit reached.")
+        handle.write(chunk)
+        return written
+
+    def _commit_input_target(
+        self, workspace: Workspace, tmp_target: Path, target: Path,
+        target_relative: PurePosixPath, *, overwrite: bool,
+    ) -> WorkspaceFile:
+        if not overwrite and target.exists():
+            rel_posix = target_relative.relative_to("inputs").as_posix()
+            raise WorkspacePathError(f"A file already exists at {rel_posix}.")
+        os.replace(tmp_target, target)
         self.touch(workspace)
         return self._workspace_file(target_relative.as_posix(), target.stat())
+
+    async def save_upload(
+        self, workspace: Workspace, upload: UploadFile, relative_path: str, overwrite: bool = False
+    ) -> WorkspaceFile:
+        target_relative, target, tmp_target, existing_size = self._prepare_input_target(
+            workspace, relative_path, overwrite=overwrite
+        )
+        written = 0
+        try:
+            with tmp_target.open("xb") as handle:
+                while chunk := await upload.read(1024 * 1024):
+                    written = self._write_upload_chunk(handle, chunk, written, existing_size)
+            return self._commit_input_target(
+                workspace, tmp_target, target, target_relative, overwrite=overwrite
+            )
+        except BaseException:
+            tmp_target.unlink(missing_ok=True)
+            raise
+
+    def save_stream(
+        self, workspace: Workspace, source_stream, relative_path: str, *, overwrite: bool = False
+    ) -> WorkspaceFile:
+        target_relative, target, tmp_target, existing_size = self._prepare_input_target(
+            workspace, relative_path, overwrite=overwrite
+        )
+        written = 0
+        try:
+            with tmp_target.open("xb") as handle:
+                while chunk := source_stream.read(1024 * 1024):
+                    written = self._write_upload_chunk(handle, chunk, written, existing_size)
+            return self._commit_input_target(
+                workspace, tmp_target, target, target_relative, overwrite=overwrite
+            )
+        except BaseException:
+            tmp_target.unlink(missing_ok=True)
+            raise
 
     def list_files(self, workspace: Workspace, *, prefix: str | None = None) -> list[WorkspaceFile]:
         root = self.resolve_file(workspace, prefix) if prefix else workspace.root
@@ -156,7 +224,12 @@ class WorkspaceManager:
             return []
         files: list[WorkspaceFile] = []
         for path in root.rglob("*"):
-            if not path.is_file() or path.is_symlink() or path.name.endswith(".vg2c-ui.json"):
+            if (
+                not path.is_file()
+                or path.is_symlink()
+                or path.name.endswith(".vg2c-ui.json")
+                or (path.name.startswith(".") and ".tmp-" in path.name)
+            ):
                 continue
             relative = path.relative_to(workspace.root).as_posix()
             files.append(self._workspace_file(relative, path.stat()))
@@ -195,8 +268,12 @@ def get_workspace_manager(request) -> WorkspaceManager:
 def _safe_relative_path(value: str) -> PurePosixPath:
     normalized = value.replace("\\", "/")
     path = PurePosixPath(normalized)
-    if (not normalized or path.is_absolute() or re.match(r"^[A-Za-z]:", normalized)
-        or any(part in {"", ".", ".."} for part in path.parts)):
+    if (
+        not normalized
+        or path.is_absolute()
+        or re.match(r"^[A-Za-z]:", normalized)
+        or any(part in {"", ".", ".."} for part in path.parts)
+    ):
         raise WorkspacePathError("A non-empty relative path is required.")
     return path
 
@@ -206,13 +283,15 @@ def _valid_workspace_id(value: str) -> bool:
 
 
 __all__ = [
-    "Workspace",
-    "ExecutionService",
     "DisabledExecutionService",
+    "ExecutionService",
+    "SPF_EXTRA_SUFFIXES",
+    "Workspace",
     "WorkspaceFile",
     "WorkspaceFileRole",
     "WorkspaceManager",
     "WorkspacePathError",
     "get_workspace",
     "get_workspace_manager",
+    "unlink_path_async",
 ]
