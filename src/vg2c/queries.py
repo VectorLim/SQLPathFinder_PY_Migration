@@ -1,5 +1,6 @@
 """Render a logical query and its private extracts as one DataFrame function."""
 
+import keyword
 import re
 import sqlite3
 import textwrap
@@ -45,8 +46,116 @@ def compact(sql):
                 )
             )
             columns.clear()
+        if len(line) > 100:
+            # Break only at SQL clause boundaries, never inside literals or comments.
+            line = re.sub(
+                r"""'(?:''|[^'])*'|"(?:""|[^"])*"|--.*|/\*.*?\*/"""
+                r"|(\s+)(?=AND |OR |WHERE |WHEN |-- )",
+                lambda m: "\n        " if m[1] else m[0],
+                line,
+                flags=re.I,
+            )
         lines.append(line.rstrip())
     return "\n".join(lines).strip().replace("\\", "\\\\").replace('"""', r"\"\"\"")
+
+
+def _oracle(sql):
+    """Fold SPF's line-oriented file wrapper only when both projections match."""
+    escape = (
+        r"(?:Replace\(){6}(\w+),',',';'\),chr\(9\),' '\),chr\(10\),' '\),"
+        r"chr\(13\),' '\),chr\(34\),''''\),chr\(7\),' '\) AS \1\b"
+    )
+    sql = re.sub(escape, r"\1 AS \1", sql, flags=re.I)
+    wrapper = re.fullmatch(
+        r"(?:/\*BEGIN SQL\*/\s*)?SELECT\s+(.*?)\nFROM\s*\(\s*SELECT\s+(.*?)\nFROM\s+"
+        r"(.*)\n\)\s*(.*?)\s*/\*END SQL\*/",
+        sql,
+        re.I | re.S,
+    )
+    if not wrapper:
+        return sql
+    outer, inner, source, tail = wrapper.groups()
+    fields = re.split(r"\n\s*,", inner)
+    formatted = re.split(r"\n\s*,", outer)
+    if len(fields) != len(formatted):
+        return sql
+    projection, groups = [], {}
+    aggregate = False
+    for field, fmt in zip(fields, formatted, strict=True):
+        expr, sep, alias = field.strip().rpartition(" AS ")
+        if not sep or not re.fullmatch(r"\w+", alias):
+            return sql
+        name = re.escape(alias)
+        if date := re.fullmatch(rf"To_Char\({name},('[^']+')\) AS {name}", fmt.strip(), re.I):
+            result = f"To_Char({expr},{date[1]})"
+        elif agg := re.fullmatch(
+            rf"(Max|Min|Sum|Avg|Count)\({name}\) AS {name}", fmt.strip(), re.I
+        ):
+            result = f"{agg[1]}({expr})"
+            aggregate = True
+        elif re.fullmatch(rf"{name} AS {name}", fmt.strip(), re.I):
+            result = expr
+        else:
+            return sql
+        groups[alias.lower()] = expr
+        projection.append(f"{result} AS {alias}")
+    query = "SELECT\n    " + "\n    ,".join(projection) + "\nFROM\n" + source
+    if aggregate:
+        group = re.fullmatch(r"GROUP BY\s+([\w,\s]+)", tail, re.I)
+        if not group or not all(re.fullmatch(r"\w+\.\w+", v) for v in groups.values()):
+            return sql
+        keys = [s.strip().lower() for s in group[1].split(",")]
+        if not all(k in groups for k in keys):
+            return sql
+        return query + "\nGROUP BY\n    " + "\n    ,".join(groups[k] for k in keys)
+    if tail:
+        if not tail.upper().startswith("WHERE") or any(
+            re.search(rf"\b{col}\b", tail, re.I)
+            for col in re.findall(r"To_Char\((\w+)", outer, re.I)
+        ):
+            return sql
+        return f"SELECT * FROM (\n{query}\n)\n{tail}"
+    return query
+
+
+def _layers(sql):
+    """Keep the initial subset, then fold exact, ordered pass-through prefixes."""
+    init = re.search(r"(?is)CREATE TABLE T_L0_Init AS\s+SELECT /\*L0\*/(.*?)\nFROM\b", sql)
+    if not init:
+        return sql
+    columns = re.findall(r"(?im)\bAS \[(\w+)\]\s*$", init[1])
+    if not columns or len(columns) != len(init[1].strip().splitlines()):
+        return sql
+    blocks = list(
+        re.finditer(
+            r"(?im)^(CREATE TABLE T_L0_Result AS\s+SELECT|SELECT /\*L(\d+)\*/)[ \t]*\n"
+            r"((?:[ \t]*,?\s*\[\w+\](?: AS \[\w+\])?[ \t]*\n)+)",
+            sql,
+        )
+    )
+    replacements = []
+    for block in sorted(blocks, key=lambda b: int(b[2] or 0)):
+        items = re.findall(r"\[(\w+)\](?: AS \[(\w+)\])?", block[3])
+        if any(b and a != b for a, b in items) or [a for a, _ in items[: len(columns)]] != columns:
+            break
+        extra = [a for a, _ in items[len(columns) :]]
+        if not block[2]:
+            if not sql[block.end() :].startswith("FROM T_L0_Init a0"):
+                break
+            select = "a0.*" + "".join(f", [{name}]" for name in extra)
+        else:
+            if extra:
+                break
+            select = "*"
+        end = sql.find("\nFROM", block.end() - 1)
+        if end < 0:
+            break
+        columns.extend(extra)
+        columns.extend(re.findall(r"(?im)\bAS \[(\w+)\]\s*$", sql[block.end() : end]))
+        replacements.append((block.start(3), block.end(), "    " + select + "\n"))
+    for start, end, value in sorted(replacements, reverse=True):
+        sql = sql[:start] + value + sql[end:]
+    return sql
 
 
 def _remote(task, sql, imports, notes):
@@ -66,15 +175,14 @@ def _remote(task, sql, imports, notes):
         if node == "MARS":
             sql = re.sub(schema, ":schema.", sql, flags=re.I)
         else:
-            imports.add("from aed import load_site_var")
+            imports.add("from ops import load_site_var")
             sql = re.sub(schema, "{schema}.", sql, flags=re.I)
     arg = f"database={node!r}, " if reader == "OracleReader" else ""
-    return sql, f"{reader}({arg}**creds()).read(site=site, query=sql)"
+    return _oracle(sql), f"{reader}({arg}**creds()).read(site=site, query=sql)"
 
 
 def _pivot(task, df, lines):
     opts = task.options
-    rows = [s.strip().lower() for s in opts["CTROW"].split(",")]
     header, value = opts["CTHEADER"].lower(), opts["CTVALUE"].lower()
     agg = re.search(
         rf"(?i)\b(max|min|sum|avg|count)\s*\([^)]*\)\s+AS\s+\[?{re.escape(value)}\b", task.body
@@ -83,22 +191,17 @@ def _pivot(task, df, lines):
     # SQL already computes COUNT and AVG. Do not count the aggregated rows again.
     if func in ("avg", "count"):
         func = "first"
-    lines.extend(
-        [
-            f"row_columns = {','.join(rows)!r}.split(',')",
-            f"{df}[row_columns] = {df}[row_columns].astype('string').fillna('')",
-            f"{df}[{header!r}] = {df}[{header!r}].fillna('_unknown_').astype(str).str.lower()",
-            f"{df} = {df}.pivot_table(index=row_columns, columns={header!r}, "
-            f"values={value!r}, aggfunc={func!r}).reset_index()",
-        ]
-    )
-    return rows
+    lines.append(f"{df} = pivot({df}, {header!r}, {value!r}, agg={func!r})")
 
 
-def query_context(stage, notes):
+def query_context(stage, notes, step):
     imports, constants, params, lines = set(), {}, {}, []
     frames, pivots = {}, {}
     multi = len(stage.queries) > 1
+    last = stage.queries[-1]
+    join = merge_keys(last)
+    files = {alias.lower(): key(file) for file, alias in tables(last)}
+    left_file, right_file = (files.get(join[0]), files.get(join[1])) if join else (None, None)
 
     def source(file):
         filename = key(file)
@@ -114,11 +217,6 @@ def query_context(stage, notes):
 
     for number, task in enumerate(stage.queries, 1):
         sql = task.body.strip()
-        if "LOT_ALIAS" in task.options:
-            notes.append(
-                "CSR references a missing lot field. "
-                "Verify that LOT and HOLD_LOT both use Lot_NCORisk."
-            )
         df = "df" if number == len(stage.queries) else f"raw_{number}"
         suffix = f"_{number}" if multi and number > 1 else ""
         inputs = {alias.lower(): source(file) for file, alias in tables(task)}
@@ -191,18 +289,18 @@ def query_context(stage, notes):
                         f"sql = sql.replace('{{schema}}', load_site_var({node!r})[site])"
                     )
             else:
-                imports.update({"import sqlite3", "from contextlib import closing"})
+                imports.add("from query import run_sqlite")
+                sql = _layers(sql)
                 for marker in CROSS.finditer(sql):
                     alias = marker[1].lower()
                     if alias not in pivots:
                         raise ValueError(f"Missing crosstab definition for {alias}")
-                    frame, rows = pivots[alias]
+                    frame = pivots[alias]
                     token = "{columns_" + alias + "}"
                     sql = sql.replace(marker[0], token)
                     changes.extend(
                         [
-                            f"columns = {frame}.columns.difference("
-                            f"{','.join(rows)!r}.split(','), sort=False)",
+                            f"columns = {frame}.columns[{frame}_index_size:]",
                             f"""projection = ', '.join('{alias}."' + """
                             """col.replace('"', '""') + '"' for col in columns)""",
                             f"sql = sql.replace({token!r}, projection or 'NULL')",
@@ -241,40 +339,68 @@ def query_context(stage, notes):
             if setup:
                 constants["SETUP" + suffix] = compact(setup)
             constants["SQL" + suffix] = compact(final)
-            lines.extend([f"sql = SQL{suffix}", *changes])
+            if changes or not task.sqlite:
+                lines.extend([f"sql = SQL{suffix}", *changes])
             if task.sqlite:
-                lines.append("with closing(sqlite3.connect(':memory:')) as conn:")
-                for alias, frame in inputs.items():
-                    lines.append(f"    {frame}.to_sql({alias!r}, conn, index=False)")
+                args = ["sql" if changes else "SQL" + suffix]
                 if setup:
-                    lines.append(f"    conn.executescript(SETUP{suffix})")
+                    args.append("setup=SETUP" + suffix)
                 elif dynamic_setup:
-                    lines.append("    conn.executescript(setup)")
-                args = (
-                    ", params={" + ", ".join(f"{k!r}: {v}" for k, v in bindings.items()) + "}"
-                    if bindings
-                    else ""
-                )
-                lines.append(f"    {df} = pd.read_sql_query(sql, conn{args})")
+                    args.append("setup=setup")
+                if bindings:
+                    args.append(
+                        "params={" + ", ".join(f"{k!r}: {v}" for k, v in bindings.items()) + "}"
+                    )
+                if all(k.isidentifier() and not keyword.iskeyword(k) for k in inputs):
+                    args.extend(f"{k}={v}" for k, v in inputs.items())
+                else:
+                    args.append("**{" + ", ".join(f"{k!r}: {v}" for k, v in inputs.items()) + "}")
+                lines.append(f"{df} = run_sqlite({', '.join(args)})")
             else:
                 lines.append(f"{df} = {read}")
-                headers = task.options.get("HEADERS", "").lower().split(",")
-                if headers != [""]:
-                    lines.append(
-                        f"if not len({df}.columns): {df} = pd.DataFrame(columns="
-                        f"{','.join(headers)!r}.split(','))"
+                node = task.options.get("NODE", "Oracle").strip("<>").split(".")[-1]
+                lines.append(f'logger.info(f"{step}: {node} returned ({{len({df})}} rows)")')
+                if (
+                    number == len(stage.queries) - 1
+                    and right_file == key(task.output)
+                    and left_file in frames
+                ):
+                    lines.extend(
+                        [
+                            f"if {df}.empty:",
+                            f"    df = {frames[left_file]}.drop_duplicates()",
+                            f'    logger.info(f"{step}: empty right pull; '
+                            'completed ({len(df)} rows)")',
+                            "    return df",
+                        ]
                     )
-            if not task.sqlite or task.options.get("CTROW"):
-                lines.append(f"{df}.columns = {df}.columns.str.lower()")
+                elif (
+                    number == len(stage.queries)
+                    or any(
+                        key(re.sub(r"->\d+$", "", m[1])) == key(task.output)
+                        for later in stage.queries[number:]
+                        for m in CSV_LIST.finditer(later.body)
+                    )
+                    or left_file == key(task.output)
+                ):
+                    lines.extend(
+                        [
+                            f"if {df}.empty:",
+                            f'    logger.info("{step}: completed (0 rows)")',
+                            "    return pd.DataFrame()",
+                        ]
+                    )
+                if not task.options.get("CTROW"):
+                    lines.append(f"{df}.columns = {df}.columns.str.lower()")
             if task.options.get("CTROW"):
-                rows = _pivot(task, df, lines)
-                pivots[task.options.get("CTARRAY", "").split(",")[0].lower()] = df, rows
-        if required := task.options.get("MISSING"):
-            lines.append(f"required = {required!r}.split(',')")
-            lines.append(f"{df} = {df}.reindex(columns={df}.columns.union(required, sort=False))")
+                imports.add("from query import pivot")
+                if any(CROSS.search(q.body) and not merge_keys(q) for q in stage.queries[number:]):
+                    lines.append(f"{df}_index_size = len({df}.columns) - 2")
+                _pivot(task, df, lines)
+                pivots[task.options.get("CTARRAY", "").split(",")[0].lower()] = df
         frames[key(task.output)] = df
-    lines.append("return df")
     return dict(
+        step=step,
         imports=sorted(imports),
         constants=constants,
         params=params,

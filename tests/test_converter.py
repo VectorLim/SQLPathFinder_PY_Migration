@@ -46,8 +46,13 @@ def review(project):
     docker = (project / "dockerfile").read_text()
     ops = project / "ops.py"
     assert (" ops.py " in docker) == ops.exists()
-    for template, file in (("aed.py", "aed.py"), ("query_init.py", "query/__init__.py")):
-        assert (project / file).read_text() == (TEMPLATES / template).read_text()
+    assert "aed.py" not in docker and not (project / "aed.py").exists()
+    assert (project / "query/__init__.py").read_text() == (TEMPLATES / "query_init.py").read_text()
+    for number, path in enumerate(sorted((project / "query").glob("q*.py")), 1):
+        assert path.name.startswith(f"q{number:02}_")
+        body = path.read_text()
+        assert f"Step {number:02} [" in body and "starting..." in body and "completed (" in body
+        assert 'split(",")' not in body
     assert "ng-icm-pcs-main-config:1.5" in docker
     assert "ENV DATASYNCX_ORACLE_POOL_DISABLED=1" in docker
     assert "ENV ENV_MODE=production" in docker
@@ -94,17 +99,16 @@ def review(project):
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "ops"
     ]
-    if ops.exists():
-        definitions = ast.parse(ops.read_text()).body
-        assert all(isinstance(fn, ast.FunctionDef) for fn in definitions)
-        assert sorted(fn.name for fn in definitions) == sorted(set(calls))
-    else:
-        assert not calls
+    definitions = ast.parse(ops.read_text()).body
+    assert set(calls) <= {fn.name for fn in definitions if isinstance(fn, ast.FunctionDef)}
     assert '@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")' in source
     assert 'if __name__ == "__main__":' in source and "finally:" in source
-    assert "def handle(job_id=None, context=None, header=None, body=None)" in source
-    assert 'return True, "Workflow completed", ""' in source
-    assert 'cfg.get("dATTB") == "Y"' in (project / "aed.py").read_text()
+    handler = next(
+        n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "handle"
+    )
+    assert [arg.arg for arg in handler.args.args] == ["job_id", "context", "header", "body"]
+    assert len(handler.decorator_list) == 1 and "soims_result" not in source
+    assert 'return True, "Workflow completed",' in source
 
 
 def test_parser_and_output_guard(tmp_path):
@@ -115,7 +119,7 @@ def test_parser_and_output_guard(tmp_path):
     assert parse(text.split("\n", 1)[1])[0] == query
     project = build(tmp_path, text)
     assert project.name == "NGICMPCS_MY_TASK"
-    assert "secret" not in (project / "query/result.py").read_text()
+    assert "secret" not in (project / "query/q01_result.py").read_text()
     with pytest.raises(FileExistsError):
         convert_file(tmp_path / "My task.txt")
     with pytest.raises(ValueError, match="OPTIONS"):
@@ -155,7 +159,7 @@ def test_native_bridge(monkeypatch, tmp_path):
         convert_file(path)
     project = convert_file(path, script_name="NGICMPCS_Demo")
     assert project.name == "NGICMPCS_DEMO"
-    assert (project / "query/lot_for_csr.py").exists()
+    assert (project / "query/q01_lot_for_csr.py").exists()
     assert all(not p.parent.exists() for p in outputs)
 
 
@@ -187,7 +191,7 @@ def offline(monkeypatch, tmp_path):
         OracleReader=Mock(),
         email_on_exception=lambda **kwargs: lambda run: run,
     )
-    mail, client = Mock(), Mock()
+    mail, client, logger, helper = Mock(), Mock(), Mock(), Mock()
     config = SimpleNamespace(
         MARS={"KM": "A15_PROD_21"},
         TZONE={"KM": "+08:00"},
@@ -199,7 +203,8 @@ def offline(monkeypatch, tmp_path):
         "datasyncx.utils.send_mail": SimpleNamespace(send_msg=mail),
         "config": config,
         "utils.aed_api": SimpleNamespace(AEDAPIClient=client),
-        "pylog": SimpleNamespace(icmpcslog=Mock()),
+        "pylog": SimpleNamespace(icmpcslog=lambda: logger),
+        "function": SimpleNamespace(Function_import=helper),
         "dotenv": SimpleNamespace(load_dotenv=Mock()),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -214,10 +219,40 @@ def offline(monkeypatch, tmp_path):
         module.ICMPCS_MOUNT = str(tmp_path)
         return module
 
-    yield SimpleNamespace(load=load, data=data, mail=mail, client=client)
+    yield SimpleNamespace(
+        load=load, data=data, mail=mail, client=client, logger=logger, helper=helper
+    )
     for name in list(sys.modules):
-        if name in ("main", "aed", "query", "legacy_win", "ops") or name.startswith("query."):
+        if name in ("main", "query", "legacy_win", "ops") or name.startswith("query."):
             sys.modules.pop(name)
+
+
+def test_vf_entry_point(tmp_path, offline, monkeypatch, capsys):
+    app = offline.load(build(tmp_path, block("/ENGINE=SQLite\n/CSV=data.csv", "SELECT 1")))
+    monkeypatch.delenv("SITE")
+    with pytest.raises(RuntimeError, match="SITE is not set"):
+        app.handle()
+    monkeypatch.setenv("SITE", "KM")
+    monkeypatch.setenv("ENV_MODE", " TEST ")
+    host = tmp_path / "host"
+    config = {"ICMPCS_PATH": {"KM": {"host": str(host)}}, "TZONE": {"KM": "-03:30"}}
+    remote = offline.helper.return_value.import_remote_variable
+    remote.side_effect = lambda module, name: config[name]
+    run = Mock(return_value=(True, "done", ""))
+    monkeypatch.setattr(app, "_handle", run)
+    capsys.readouterr()
+    assert app.handle("job", "ctx", "headers", "payload") == (True, "done", "")
+    assert capsys.readouterr().out.strip() == "SOIMS_HANDLER_INVOKED"
+    site_dir = host / app.script_name / "KM"
+    assert run.call_args.args == ("job", "ctx", "headers", "payload")
+    assert run.call_args.kwargs["site_dir"] == site_dir
+    assert run.call_args.kwargs["cfg"] == {"dCSR": "N", "dMWF": "N", "dATTB": "N"}
+    assert [c.args for c in remote.call_args_list] == [
+        ("config", "TZONE"),
+        ("config", "ICMPCS_PATH"),
+    ]
+    assert list(tmp_path.rglob("VF_CE.txt")) == [site_dir / "VF_CE.txt"]
+    assert "-03:30" in (site_dir / "VF_CE.txt").read_text()
 
 
 def test_utility_files_and_sqlite(tmp_path, offline):
@@ -284,14 +319,12 @@ def test_reports_and_attachments(tmp_path, offline):
 
 
 def test_plain_templates_and_append(tmp_path, offline, monkeypatch):
-    from vg2c.templates import aed, query_init
+    from vg2c.templates import query_init
 
     monkeypatch.setenv("password", "offline-test")
     monkeypatch.setenv("offline", "before")
     assert query_init.creds()["username"] == "offline"
     assert os.environ["offline"] == "offline-test"
-    assert aed.lot_release("lot", "op", "note") == {}
-    offline.client.assert_not_called()
     path = tmp_path / "rows.csv"
     rows = pd.DataFrame({"id": ["01", "02"]})
     ops_catalog.smart_append(path, rows, pd.DataFrame({"id": ["02", "03"]}))
@@ -305,7 +338,8 @@ def test_real_workflow_offline(tmp_path, offline):
     mars, aries = offline.data.MarsReader.return_value, offline.data.AriesReader.return_value
     mars.read.return_value = pd.DataFrame()
     aries.read.return_value = pd.DataFrame()
-    assert app.handle() == (True, "Workflow completed", "")
+    assert app.handle() == (True, "No raw records", "")
+    aries.read.assert_not_called()
     site = tmp_path / app.script_name / "KM"
     config = site / "CONFIG/config.txt"
     config.write_text("Parameter,Value\ndCSR,Y\ndMWF,Y\ndATTB,N\ndCCB,X\ndHNote,T\ndHCat,A\n")
@@ -313,6 +347,8 @@ def test_real_workflow_offline(tmp_path, offline):
     mars.read.return_value = pd.DataFrame(
         [dict(LOT_1="001", OPERATION_1="2303", NEWQTY1=5, PATCH_SLI="X", INTERPOSER_SLI="Y")]
     )
+    assert app.handle() == (True, "No new candidate lots", "")
+    offline.mail.assert_not_called()
     row = dict(
         facility="A15",
         operation="2303",
@@ -337,25 +373,49 @@ def test_real_workflow_offline(tmp_path, offline):
             for k, v in [("PATCH_LIFT_ROI4", 2000), ("PATCH_LIFT_ROI_MAX", 2030)]
         ]
     )
-    assert app.handle()[0]
+    assert app.handle() == (True, "Workflow completed", "candidates=1")
     assert ":schema.F_LotHist" in mars.read.call_args.kwargs["query"]
     assert "('001')" in aries.read.call_args.kwargs["query"]
     assert offline.mail.call_args.kwargs["receiver"] == ["test@example.invalid"]
-    assert "001" in offline.mail.call_args.kwargs["mail_content"]
+    content = offline.mail.call_args.kwargs["mail_content"]
+    assert "001" in content and "Lot on hold due to suspected MLI NCO" in content
+    assert "Configurations applied" in content and "dATTB: N" in content
+    assert "patch_lift_roi1" in content and "VIDCount" not in content and "newqty1" not in content
     assert (site / "HIST/HIST.txt").read_text().splitlines() == ["Lot_NCORisk", "001"]
+    offline.client.assert_not_called()
+    assert not (tmp_path / "csr").exists()
+    [mms] = (tmp_path / "mms").glob("*_offline_output.pickle.csv")
+    rows = pd.read_csv(mms, dtype=str, keep_default_na=False)
+    assert rows.shape == (1, 21)
     assert (
-        next((tmp_path / "csr").glob("RESULT_*.csv"))
-        .read_text()
-        .splitlines()[1]
-        .startswith("001,Y,001,")
+        list(rows.columns)
+        == (
+            "DATE EMAIL MODULE SIGNALTYPE COMPONENT_ID HOLD_LOT AUTO_CONTAIN SHOULD_EMAIL MMS "
+            "ALARMTYPE SUB_ENTITY_1 SUB_ENTITY_2 SUB_ENTITY_3 FACILITY PRODGROUP3 ENTITY "
+            "DEFECT_SIDE DEFECT_MODE LOT_OWNR IMPACT_LOT_VI IMPACT_VIDS"
+        ).split()
     )
-    assert len(list((tmp_path / "mms").glob("*_output.pickle.csv"))) == 1
-    assert app.handle()[0] and offline.mail.call_count == 1
+    assert rows.loc[
+        0, ["IMPACT_LOT_VI", "PRODGROUP3", "ENTITY", "ALARMTYPE", "EMAIL"]
+    ].tolist() == ["001", "g", "T", "IAM_CWF_NCO", "test@example.invalid"]
+    assert app.handle() == (True, "No new candidate lots", "") and offline.mail.call_count == 1
+    messages = "\n".join(call.args[0] for call in offline.logger.info.call_args_list)
+    for msg in (
+        "MARS returned",
+        "ARIES returned",
+        "Step 03 [lot_for_csr]: completed (1 rows)",
+        "AED action disabled",
+        "HIST.txt: appended 1",
+        str(mms),
+        "candidates=1",
+    ):
+        assert msg in messages
     mars.read.side_effect = RuntimeError("offline")
-    assert app.handle() == (False, "Workflow failed", "RuntimeError")
+    with pytest.raises(RuntimeError, match="offline"):
+        app.handle()
     with (site / "VF_CE.txt").open() as stream:
         log = list(csv.reader(stream))
-    assert len(log) == 4 and log[-1][2:] == ["KM", "Y", "Y", "N"] and "+08:00" in log[-1][0]
+    assert len(log) == 5 and log[-1][2:] == ["KM", "Y", "Y", "N"] and "+08:00" in log[-1][0]
     assert not list(site.rglob("*.tab"))
     query = sys.modules["query"]
     values = query.sql_in_list(pd.Series(["a'b", *range(1000)]), "id IN")
@@ -364,24 +424,95 @@ def test_real_workflow_offline(tmp_path, offline):
 
 
 def test_aed_gating_and_positional_test_calls(tmp_path, offline, monkeypatch):
-    app = offline.load(build(tmp_path, block("/ENGINE=SQLite\n/CSV=some.csv", "SELECT 1")))
-    aed = app.aed
-    with aed.actions({"dATTB": "N"}):
-        assert aed.lot_set_attr("a", "b", "c") == {}
-    with aed.actions({"dATTB": "Y"}):
-        assert aed.lot_hold("a", "b", "c", "d", enabled=False) == {}
-        offline.client.assert_not_called()
-        aed.lot_set_attr("a", "b", "c")
+    app = offline.load(convert_file(ROOT / "CSR_IAM_v2.txt", tmp_path / "app"))
+    ops = app.ops
+    lots = pd.DataFrame({"Lot_NCORisk": ["001", "001"]})
+    raw = pd.DataFrame(
+        {
+            "lot_1": ["001", "002"],
+            "lot": ["001", "002"],
+            "operation": ["2303", "2304"],
+            "patch_lift_roi4": [2000, 2010],
+            "patch_lift_roi_max": [2030, 2040],
+        }
+    )
+    ipm = app.q02_ipm_data.run(raw)
+    cfg = {"dATTB": "Y", "dCSR": "N", "dCCB": "ref"}
+    ops.process_csr("KM", lots, ipm, [], cfg)
+    ops.process_mms("KM", ipm, [], cfg)
+    assert not (tmp_path / "mms").exists()
+    offline.client.assert_not_called()
+    cfg["dCSR"] = "Y"
+    offline.client.return_value.lot_contain.return_value = {"status": "OK"}
+    ops.process_csr("KM", lots, ipm, [], cfg)
     offline.client.assert_called_once_with(facility="A15")
-    offline.client.return_value.lot_set_attr.assert_called_once_with("a", "b", "c")
-    helper = Mock()
+    offline.client.return_value.lot_contain.assert_called_once_with("001", "2303", "ref")
+    offline.logger.info.assert_any_call("AED lot_contain lot=001, status=OK")
     monkeypatch.setenv("ENV_MODE", "test")
-    monkeypatch.setitem(sys.modules, "function", SimpleNamespace(Function_import=helper))
-    aed.lot_status("123")
-    helper.assert_called_once_with(facility="KM")
-    remote = helper.return_value.import_remote_method
-    remote.assert_called_once_with("utils.aed_api", "AEDAPIClient", "lot_status")
-    remote.return_value.assert_called_once_with("123")
+    ops.process_csr("KM", lots, ipm, [], cfg)
+    offline.helper.assert_called_once_with(facility="KM")
+    remote = offline.helper.return_value.import_remote_method
+    remote.assert_called_once_with("utils.aed_api", "AEDAPIClient", "lot_contain")
+    remote.return_value.assert_called_once_with("001", "2303", "ref")
+    ops.load_site_var("TZONE")
+    offline.helper.return_value.import_remote_variable.assert_called_once_with("config", "TZONE")
+
+
+def test_sparse_pivot_and_sqlite_backfill():
+    from vg2c.templates.query_init import pivot, run_sqlite
+
+    raw = pd.DataFrame(
+        {
+            "LOT": ["001", "001", "002", "003", "003"],
+            "EXTRA": [None] * 5,
+            "HEADER": ["A", "B", "B", "A", "B"],
+            "VALUE": [900, 2040, 2040, 2000, 2030],
+        }
+    )
+    wide = pivot(raw, "header", "value", "max")
+    result = run_sqlite(
+        "SELECT lot, [extra], [missing] FROM screened WHERE [b] >= :limit",
+        setup="CREATE TABLE screened AS SELECT s.*, s.[missing] FROM [data] s WHERE s.[a]>=2000;",
+        params={"limit": 2030},
+        data=wide,
+    )
+    assert result.to_dict("records") == [{"lot": "003", "extra": "", "missing": None}]
+    assert "missing" not in wide and "HEADER" in raw
+    assert run_sqlite("SELECT [absent] AS [absent] FROM t", t=wide)["absent"].isna().all()
+
+
+def test_hold_only_csr(tmp_path, offline):
+    text = block("/ENGINE=SQLite\n/CSV=lots.csv", "SELECT '0007' AS lot, '1234' AS operation")
+    text += block(
+        "/ENGINE=SQLite\n/TABLE=lots.csv:T0\n/CSV=RESULT_hold.csv",
+        "SELECT DISTINCT [lot] AS [HOLD_LOT], 'N' AS [AUTO_CONTAIN], "
+        "'<<<dHCat>>>' AS [HOLDCATEGORY], '<<<dHNote>>>' AS [HOLD_NOTE] FROM [T0]",
+    )
+    app = offline.load(build(tmp_path, text))
+    config = tmp_path / app.script_name / "KM/CONFIG/config.txt"
+    config.parent.mkdir(parents=True)
+    config.write_text("Parameter,Value\ndCSR,Y\ndATTB,Y\ndHCat,ABC\ndHNote,Check lot\n")
+    assert app.handle()[0]
+    offline.client.return_value.lot_hold.assert_called_once_with("0007", "1234", "ABC", "Check lot")
+    offline.mail.assert_not_called()
+
+
+def test_history_atomic_replace(tmp_path, offline, monkeypatch):
+    ops = offline.load(convert_file(ROOT / "CSR_IAM_v2.txt", tmp_path / "app")).ops
+    path = tmp_path / "HIST.txt"
+    assert ops.read_history(path).empty
+    path.write_text("\n")
+    assert ops.read_history(path).empty
+    path.write_text("LOT\n001\n001\n")
+    history = ops.read_history(path)
+    new = pd.DataFrame({"candidate": ["001", "002"]})
+    with monkeypatch.context() as patch:
+        patch.setattr(ops.os, "replace", Mock(side_effect=OSError("offline failure")))
+        with pytest.raises(OSError, match="offline failure"):
+            ops.update_history(path, history, new)
+        assert path.read_text() == "LOT\n001\n001\n"
+    assert ops.update_history(path, history, new)["LOT"].tolist() == ["001", "002"]
+    assert path.read_text().splitlines() == ["LOT", "001", "002"]
 
 
 def test_python_and_copy_destination(tmp_path, offline, monkeypatch):
@@ -396,7 +527,7 @@ name = Path("a").name.split("\\")[-1]
     project = build(tmp_path, text)
     review(project)
     assert "COPY templates/" in (project / "dockerfile").read_text()
-    assert not (project / "ops.py").exists()
+    assert "def copy_files" not in (project / "ops.py").read_text()
     assert "shutil.copy2(" in (project / "main.py").read_text()
     app = offline.load(project)
     run = Mock()
@@ -419,9 +550,9 @@ def test_determinism_and_aliases(tmp_path):
     for path in first.rglob("*"):
         if path.is_file():
             assert path.read_bytes() == (second / path.relative_to(first)).read_bytes()
-    code = (first / "query/rows.py").read_text()
+    code = (first / "query/q01_rows.py").read_text()
     assert "OracleReader" in code and 'load_site_var("OASYS")[site]' in code
-    assert 'rows.to_sql("t0", conn, index=False)' in (first / "query/final.py").read_text()
+    assert "run_sqlite(SQL, t0=rows)" in (first / "query/q02_final.py").read_text()
     assert "Jinja2" not in (first / "requirements.txt").read_text()
 
 
@@ -441,6 +572,21 @@ def test_exports(tmp_path, source):
     assert "executescript(" in code and ".isin(hist_lots)" in code
     assert len(code.splitlines()) < 750
     assert not (project / "legacy_win.py").exists()
+    if source in (ROOT / "CSR_IAM_v2.txt", GOLD):
+        query = project / "query"
+        assert {p.name for p in query.glob("*.py")} == {
+            "__init__.py",
+            "q01_parmi_ipm_raw.py",
+            "q02_ipm_data.py",
+            "q03_lot_for_csr.py",
+        }
+        raw = (query / "q01_parmi_ipm_raw.py").read_text()
+        assert "Replace(Replace" not in raw and "SELECT * FROM (" in raw
+        assert "Interposer_SLI Is Not Null" in raw and "Max(bams3.numeric_value)" in raw
+        assert "GROUP BY" in raw and "To_Char(bams0.processing_start_time" in raw
+        screen = (query / "q02_ipm_data.py").read_text()
+        assert screen.count("[lot_1]") == 1 and "a0.*" in screen
+        assert "CSRPATH" not in code and "SPFMMSTMP" not in code
 
 
 @pytest.mark.skipif(
@@ -453,6 +599,6 @@ def test_native_corpus(tmp_path, source):
     project = convert_file(source, tmp_path / "out")
     review(project)
     if source.stem == GOLD.stem:
-        assert {"parmi_ipm_rawdata.py", "parmi_ipm.py", "lot_for_csr.py"} <= {
-            p.name for p in (project / "query").glob("*.py")
-        }
+        text = convert_file(GOLD, tmp_path / "text")
+        for path in project.rglob("*.py"):
+            assert path.read_bytes() == (text / path.relative_to(project)).read_bytes()

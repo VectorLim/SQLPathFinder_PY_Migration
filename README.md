@@ -25,17 +25,17 @@ Native conversion needs the installed sqlpathfinder3.exe in SQLPATHFINDER_HOME o
 
 ## What is generated
 
-- main.py implements handle, per-site setup, the config.txt switches, workflow ordering and VF_CE logging. All three action switches default to N. The generated README lists query modules and review items.
-- Simple operations stay inline. Workflows that need multi-step operations get an ops.py containing only the functions they call. The Dockerfile copies it when present.
-- query/*.py contains editable SQL, DataFrame pivots and joins, and in-memory SQLite. Report, archive, copy, history and script boundaries can materialize files. Standalone query results stay in memory.
-- aed.py provides gated action methods and read-only calls. function.py uses a local Docker helper in test mode. The v1.5 production image supplies config, AED, Oracle and DataSyncX.
+- `main.py` follows the VF entry point: `handle` announces invocation, sets up the ICMPCS site folder and timezone, and passes the SOIMS arguments and config to `_handle`. It appends one site-local VF_CE row in `finally` and lets failures propagate through DataSyncX. MAOATM mirroring is disabled. All three action switches default to N.
+- Numbered `query/qNN_*.py` modules run business queries in order and log row counts. Shared helpers infer pivot indexes and backfill missing SQLite inputs. SQL retains initial column subsets and folds repeated pass-through layers.
+- `ops.py` loads site configuration and contains the workflow's operations. Recognized CSR blocks call AED only when both dCSR and dATTB are Y. AUTO_CONTAIN uses `lot_contain(lot, operation, dCCB)` per candidate; hold-only blocks use `lot_hold` with the configured category and note. No CSR result file is delivered. A configured report is independent of the AED switches.
+- History updates replace HIST.txt atomically. MMS builds the mapped CSV directly in pandas when dMWF is Y. `function.py` uses a local Docker helper in test mode. The v1.5 production image supplies config, AED, Oracle and DataSyncX.
 - Unknown Windows commands are inert stubs in legacy_win.py. JMP is omitted. HTML uses pandas tables and Jinja2. Legacy R plots and custom layout styling require review. Mongo extraction stops explicitly pending a reader mapping. Check the generated README for external scripts, additional configuration and mounts.
 
 Both test and production modes can contact real services. Never use either mode as a dry run. Supply secrets through the environment. Configure technical alert recipients in datasyncx.yaml and site recipients in CONFIG/email_list.txt. Verify site mounts and history before enabling writes.
 
 ## Generator layout
 
-In `src/vg2c/generator/`, `build.py` orders stages and control blocks, `expressions.py` resolves values and file references, and `handlers.py` registers utility translations. Keep each function in `ops_catalog.py` independent, with local imports and explicit inputs. The package entry point uses `inspect.getsource` to copy each selected function once. The static templates `aed.py` and `query_init.py` are copied to `aed.py` and `query/__init__.py` respectively.
+In `src/vg2c/generator/`, `build.py` orders stages and control blocks, `expressions.py` resolves values and file references, and `handlers.py` registers utility translations. Keep each function in `ops_catalog.py` independent, with local imports and explicit inputs. The package entry point uses `inspect.getsource` to include selected functions in `ops.py.j2`. The static template `query_init.py` becomes `query/__init__.py`.
 
 ## Offline verification
 

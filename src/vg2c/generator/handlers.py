@@ -87,8 +87,9 @@ def wait(c, task):
 @register("SMARTAPPEND", "SMART-APPEND")
 def append(c, task):
     old, new = map(c.frame, task.args[:2])
-    if old == "history":
-        c.add("history = " + c.call(ops.smart_append, "hist_path", old, new, "history=True"))
+    if old == "history_df":
+        assign = "" if c.candidates else "history_df = "
+        c.add(f"{assign}ops.update_history(hist_path, history_df, {new})")
     else:
         c.add(c.call(ops.smart_append, c.path(task.args[0]), old, new))
 

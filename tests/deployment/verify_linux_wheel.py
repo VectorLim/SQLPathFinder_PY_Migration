@@ -13,9 +13,9 @@ def verify(python, wheel):
         assert "vg2c/templates/.github/agents/convert-to-ngicmpcs-reviewer.md" in archive.namelist()
         assert "vg2c/generator/ops_catalog.py" in archive.namelist()
         assert "vg2c/generator.py" not in archive.namelist()
-        for file in ("aed.py", "query_init.py"):
-            assert f"vg2c/templates/{file}" in archive.namelist()
-            assert f"vg2c/templates/{file}.j2" not in archive.namelist()
+        assert "vg2c/templates/ops.py.j2" in archive.namelist()
+        assert "vg2c/templates/query_init.py" in archive.namelist()
+        assert "vg2c/templates/aed.py" not in archive.namelist()
         assert not any(name.startswith("vg2c/runtime/") for name in archive.namelist())
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -26,7 +26,7 @@ def verify(python, wheel):
         )
         subprocess.run([python, "-I", "-m", "vg2c", str(source)], check=True, cwd=root)
         project = root / "NGICMPCS_SAMPLE"
-        assert (project / "query/answer.py").exists()
+        assert (project / "query/q01_answer.py").exists()
         assert "def zip_files(" in (project / "ops.py").read_text()
         assert " ops.py " in (project / "dockerfile").read_text()
         assert (project / "config/func.json").exists()

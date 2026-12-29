@@ -13,7 +13,6 @@ from .build import build_steps
 
 TEMPLATES = Path(__file__).parents[1] / "templates"
 STATIC = {
-    "aed.py": "aed.py",
     "query_init.py": "query/__init__.py",
     "pylog.py": "pylog.py",
     "function.py": "function.py",
@@ -43,14 +42,16 @@ def generate(root, name, tasks):
 
     flow, assignments = build_steps(tasks)
     workflow, used = _workflow(flow, assignments)
-    for task, context in flow.stages:
-        render(f"query/{task.name}.py", "query_step.py", **context)
-    if flow.operations:
-        flow.imports.add("import ops")
-        sources = (inspect.getsource(fn) for fn in flow.operations.values())
-        (root / "ops.py").write_text("\n\n".join(sources), encoding="utf-8", newline="\n")
-    if "recipients" in used:
-        flow.imports.add("import yaml")
+    for module, _, context in flow.stages:
+        render(f"query/{module}.py", "query_step.py", **context)
+    render(
+        "ops.py",
+        sources=[inspect.getsource(fn) for fn in flow.operations.values()],
+        mail="recipients" in used,
+        history=flow.history,
+        csr=flow.csr,
+        mms=flow.mms,
+    )
     if flow.stubs:
         render("legacy_win.py", stubs=flow.stubs)
     if flow.assets:
@@ -64,20 +65,20 @@ def generate(root, name, tasks):
         imports=sorted(flow.imports),
         mail="recipients" in used,
         files="work" in used,
-        used=used,
         history=flow.history,
         defaults=flow.defaults,
+        candidates=flow.candidates,
     )
     render("requirements.txt", html="html_report" in flow.operations)
-    render("dockerfile", legacy=flow.stubs, assets=flow.assets, ops=flow.operations)
-    stages = [(t.name, _label(t)) for t, _ in flow.stages]
+    render("dockerfile", legacy=flow.stubs, assets=flow.assets)
+    stages = [(module, _label(t)) for module, t, _ in flow.stages]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(flow.notes)))
     for file in root.rglob("*.py"):
         ast.parse(file.read_text(encoding="utf-8"), filename=file.name)
     ruff = [sys.executable, "-m", "ruff"]
-    flags = ["--isolated", "--no-cache", "--quiet", "--line-length", "100"]
+    flags = ["--isolated", "--no-cache", "--quiet", "--line-length", "100", "--config", "src=[]"]
     # Keep external Python assets and static templates out of import rewriting.
-    targets = ["main.py", "query"]
+    targets = ["main.py", "ops.py", "query"]
     subprocess.run(
         [*ruff, "check", *flags, "--select", "I,UP034", "--fix", *targets], cwd=root, check=True
     )

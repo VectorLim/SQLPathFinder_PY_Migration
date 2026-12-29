@@ -63,11 +63,9 @@ def wait_file(path, seconds):
     raise TimeoutError("Input file did not arrive")
 
 
-def smart_append(path, old, new, *, history=False):
+def smart_append(path, old, new):
     import pandas as pd
 
-    if history and not old.empty:
-        new = new.rename(columns={new.columns[0]: old.columns[0]})
     combined = pd.concat([old, new]).drop_duplicates()
     combined.to_csv(path, index=False)
     return combined

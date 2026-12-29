@@ -67,6 +67,9 @@ class Context:
         self.scripts = {}
         self.assets = {}
         self.history = False
+        self.candidates = None
+        self.csr = None
+        self.mms = None
 
     @property
     def depth(self):
@@ -82,7 +85,7 @@ class Context:
     def path(self, raw):
         var, suffix = share(raw)
         if var:
-            base = "site_dir" if var == "site_dir" else f"Path(load_site_var({var!r})[site])"
+            base = "site_dir" if var == "site_dir" else f"Path(ops.load_site_var({var!r})[site])"
         elif suffix.startswith("//") or re.match("^[A-Za-z]:", suffix):
             drive = PureWindowsPath(raw).drive
             env = "MOUNT_" + identifier(drive).upper()
@@ -98,8 +101,7 @@ class Context:
     def frame(self, file):
         if key(file) in ("hist.csv", "hist.txt"):
             self.history = True
-            self.imports.add("import pandas as pd")
-            return "history"
+            return "history_df"
         if result := self.frames.get(key(file)):
             if self.depth < result.depth:
                 self.imports.add("import pandas as pd")
