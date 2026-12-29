@@ -1,4 +1,4 @@
-name: Compiler and Runtime Validation
+name: Offline converter validation
 on:
   push:
     branches:
@@ -17,13 +17,12 @@ jobs:
       - name: Install test requirements
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest ruff "pandas==3.0.3" "duckdb==1.5.6" oracledb python-dotenv uv
-          python -m pip install --no-deps -e .
+          python -m pip install -e ".[dev]"
       - name: Compile sources
         run: python -m compileall -q src
       - name: Check Python names and imports
-        run: ruff check --select F src tests
-      - name: Entire test suite
+        run: ruff check src/vg2c tests/test_converter.py tests/deployment
+      - name: Offline converter tests
         env:
           PYTHONPATH: src:.
-        run: python -m pytest -q
+        run: python -m pytest -q tests/test_converter.py

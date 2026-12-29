@@ -1,0 +1,106 @@
+import csv
+import os
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from pathlib import Path
+
+from datasyncx import email_on_exception
+from dotenv import load_dotenv
+
+import aed
+import pylog
+from aed import load_site_var
+{% for line in imports %}{{ line }}
+{% endfor %}
+load_dotenv()
+script_name = {{ name|repr }}
+ICMPCS_MOUNT = "/mnt"
+CONFIG_TXT_DEFAULT = """Parameter,Value,Remarks
+dCSR,N,Submit CSR signals
+dMWF,N,Submit MMS workflow
+dATTB,N,Enable AED actions
+"""
+
+
+def site_folder(site):
+    root = ICMPCS_MOUNT if aed.production() else load_site_var("ICMPCS_PATH")[site]["host"]
+    return Path(root) / script_name / site
+
+
+def load_switches(site_dir: Path) -> dict[str, str]:
+    path = site_dir / "CONFIG/config.txt"
+    if not path.exists():
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(CONFIG_TXT_DEFAULT)
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        return {r["Parameter"].strip(): r["Value"].strip().upper()
+                for r in csv.DictReader(stream) if r.get("Parameter")}
+
+
+def soims_result(run):
+    """DataSyncX alerts and re-raises. Return the failure to SOIMS after the alert."""
+    @wraps(run)
+    def invoke(*args, **kwargs):
+        try:
+            return run(*args, **kwargs)
+        except Exception as error:
+            pylog.icmpcslog().error(f"Workflow failed: {type(error).__name__}")
+            return False, "Workflow failed", type(error).__name__
+    return invoke
+
+
+@soims_result
+@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")
+def handle(job_id=None, context=None, header=None, body=None) -> tuple[bool, str, str]:
+    site = os.environ["SITE"]
+    site_dir = site_folder(site)
+    offset = load_site_var("TZONE")[site]
+    hours, minutes = map(int, offset.lstrip("+-").split(":"))
+    tz = timezone((-1 if offset.startswith("-") else 1) * timedelta(hours=hours, minutes=minutes))
+    pylog.site_tz = tz
+    start = datetime.now(tz)
+    site_dir.mkdir(parents=True, exist_ok=True)
+    cfg = {}
+    try:
+        for filename in ("CONFIG/email_list.txt", "HIST/HIST.txt"):
+            path = site_dir / filename
+            path.parent.mkdir(exist_ok=True)
+            if not path.exists():
+                path.touch()
+        cfg = load_switches(site_dir)
+        with aed.actions(cfg):
+            return _handle(cfg)
+    finally:
+        with (site_dir / "VF_CE.txt").open("a", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerow([start, datetime.now(tz), site, *(cfg.get(k, "") for k in ("dCSR", "dMWF", "dATTB"))])
+
+
+def _handle(cfg: dict[str, str]) -> tuple[bool, str, str]:
+{% set needs_dir = files or mail or history or "site_dir" in used -%}
+{% if needs_dir or "site" in used %}    site = os.environ["SITE"]
+{% endif -%}
+{% if needs_dir %}    site_dir = site_folder(site)
+{% endif -%}
+{% if mail %}
+    addresses = (site_dir / "CONFIG/email_list.txt").read_text(encoding="utf-8-sig")
+    recipients = addresses.replace(",", " ").replace(";", " ").split()
+    if not recipients:
+        recipients = yaml.safe_load(Path(__file__).with_name("datasyncx.yaml").read_text(encoding="utf-8"))["email_receivers"]
+{% endif %}
+{% if files %}
+    work = site_dir / "output" / datetime.now(pylog.site_tz).strftime("%Y%m%d_%H%M%S_%f")
+    work.mkdir(parents=True)
+{% endif %}
+{% for frame in defaults %}
+    {{ frame }} = pd.DataFrame()
+{% endfor %}
+{% if history %}
+    hist_path = site_dir / "HIST/HIST.txt"
+    history = pd.read_csv(hist_path, dtype=str, keep_default_na=False) if hist_path.stat().st_size else pd.DataFrame()
+{% endif %}
+{{ workflow|indent(4, true) }}
+    return True, "Workflow completed", ""
+
+
+if __name__ == "__main__":
+    handle()

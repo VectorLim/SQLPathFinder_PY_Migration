@@ -1,0 +1,16 @@
+import pandas as pd
+{% for line in imports %}{{ line }}
+{% endfor %}
+{% for key, sql in constants.items() %}
+{{ key }} = """
+{{ sql }}
+"""
+{% endfor %}
+
+{% if mongo %}
+def _read_mongo(sql):
+    raise NotImplementedError("Port the Mongo extraction before running")
+{% endif %}
+
+def run({{ params|join(", ") }}) -> pd.DataFrame:
+{{ body|indent(4, true) }}

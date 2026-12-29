@@ -1,0 +1,7 @@
+"""These calls are intentionally inert pending a reviewed portable implementation."""
+{% for name, raw in stubs.items() %}
+
+def {{ name }}(*args):
+    {{ ("TODO: Port legacy Windows call: " + raw)|repr }}
+    pass
+{% endfor %}
