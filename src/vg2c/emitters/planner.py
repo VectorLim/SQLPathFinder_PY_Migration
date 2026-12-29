@@ -1,0 +1,25 @@
+"""Collect Python statements and only keep assignments whose result is read."""
+
+import ast
+
+from ..workflow.model import key
+from .context import WorkflowContext
+from .registry import DEFAULT
+
+
+def plan_workflow(steps, registry=DEFAULT):
+    ctx = WorkflowContext(registry)
+    ctx.emit_all(steps)
+    plan = ctx.plan
+    if ctx.candidate_file and key(ctx.candidate_file) in ctx.frames:
+        plan.candidates = ctx.frame(ctx.candidate_file)
+
+    tree = ast.parse("\n".join(ctx.lines))
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    for index, name in ctx.assignments.items():
+        if name not in used:
+            ctx.lines[index] = ctx.lines[index].replace(f"{name} = ", "", 1)
+    plan.mail = "recipients" in used
+    plan.files = "work" in used
+    plan.workflow = "\n".join(ctx.lines)
+    return plan

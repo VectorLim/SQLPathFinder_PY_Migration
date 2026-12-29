@@ -2,9 +2,11 @@
 
 import fnmatch
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
+from ..plan import ProjectPlan
 from ..workflow.model import identifier, key, share
 from .expressions import text
 
@@ -14,38 +16,45 @@ class Result:
     file: str
     variable: str
     headers: str | None
-    depth: int
-    written: bool = False
+    scope: tuple[int, ...]
+    source: str | None = None
+    written_in: tuple[int, ...] | None = None
 
 
 class WorkflowContext:
-    def __init__(self):
+    def __init__(self, registry):
+        self.registry = registry
+        self.plan = ProjectPlan()
         self.lines = []
-        self.stages = []
-        self.pivots = {}
-        self.blocks = []
-        self.imports = set()
-        self.operations = {}
+        self.assignments = {}
+        self.scope = ()
         self.frames: dict[str, Result] = {}
-        self.defaults = []
-        self.notes = []
-        self.stubs = {}
+        self.pivots = {}
         self.scripts = {}
-        self.assets = {}
-        self.history = False
-        self.candidates = None
-        self.csr = None
-        self.mms = None
+        self.candidate_file = None
 
-    @property
-    def depth(self):
-        return sum(block != "skip" for block in self.blocks)
+    def emit_all(self, steps):
+        for step in steps:
+            self.registry.emit(step, self)
+
+    @contextmanager
+    def block(self, header):
+        self.add(header)
+        parent = self.scope
+        start = len(self.lines)
+        self.scope = (*parent, start)
+        try:
+            yield
+            if len(self.lines) == start:
+                self.add("pass")
+        finally:
+            self.scope = parent
 
     def add(self, statement):
-        self.lines.append("    " * self.depth + statement)
+        self.lines.append("    " * len(self.scope) + statement)
 
     def call(self, fn, *args):
-        self.operations[fn.__name__] = fn
+        self.plan.operations[fn.__name__] = fn
         return f"ops.{fn.__name__}({', '.join(args)})"
 
     def path(self, raw):
@@ -55,7 +64,7 @@ class WorkflowContext:
         elif suffix.startswith("//") or re.match("^[A-Za-z]:", suffix):
             drive = PureWindowsPath(raw).drive
             env = "MOUNT_" + identifier(drive).upper()
-            self.notes.append(f"Map the Windows location to a Linux directory with {env}.")
+            self.plan.notes.append(f"Map the Windows location to a Linux directory with {env}.")
             base, suffix = f"Path(os.environ[{env!r}])", suffix[len(drive) :].lstrip("/")
         else:
             base = "work"
@@ -64,17 +73,22 @@ class WorkflowContext:
         suffix = suffix.removeprefix("./").rstrip("/")
         return base if suffix in (".", "") else f"({base} / ({text(suffix)}))"
 
+    def in_scope(self, origin):
+        """A value is guaranteed only within the same branch or its descendants."""
+        return self.scope[: len(origin)] == origin
+
     def frame(self, file):
         if key(file) in ("hist.csv", "hist.txt"):
-            self.history = True
+            self.plan.history = True
             return "history_df"
         if result := self.frames.get(key(file)):
-            if self.depth < result.depth:
-                self.imports.add("import pandas as pd")
-                self.defaults.append(result.variable)
-                result.depth = 0
+            if not self.in_scope(result.scope):
+                self.plan.imports.add("import pandas as pd")
+                if result.variable not in self.plan.defaults:
+                    self.plan.defaults.append(result.variable)
+                result.scope = ()
             return result.variable
-        self.imports.add("import pandas as pd")
+        self.plan.imports.add("import pandas as pd")
         sep = "\t" if file.lower().endswith(".tab") else ","
         return f"pd.read_csv({self.path(file)}, sep={sep!r}, dtype=str, keep_default_na=False)"
 
@@ -83,10 +97,10 @@ class WorkflowContext:
 
     def materialize(self, pattern):
         for result in self.matching(pattern):
-            if result.written:
+            if result.written_in is not None and self.in_scope(result.written_in):
                 continue
             frame = self.frame(result.file)
             if result.headers:
                 frame += f".set_axis({result.headers!r}.split(','), axis=1)"
             self.add(f"{frame}.to_csv({self.path(result.file)}, index=False)")
-            result.written = True
+            result.written_in = self.scope

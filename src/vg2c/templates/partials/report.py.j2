@@ -1,0 +1,14 @@
+{% if report %}
+def send_csr_report(ipm_df, recipients, cfg):
+    title = {{ report.title|repr }}
+    intro = {{ report.intro|repr }}
+    report = ipm_df.rename(columns=str.lower)
+{% if report.columns %}
+    report = report[{{ report.columns|repr }}]
+{% endif %}
+    summary = "<br>".join(f"{escape(k)}: {escape(cfg[k])}" for k in ("dCSR", "dMWF", "dATTB", "dMST") if k in cfg)
+    content = (f"<h2>{escape(title)}</h2><p>{escape(intro)}</p>"
+               f"{report.to_html(index=False)}<p><strong>Configurations applied</strong><br>{summary}</p>")
+    send_msg(mail_title=title, mail_content=content, receiver=recipients, format_="html")
+    logger.info(f"CSR HTML report sent to {len(recipients)} recipients")
+{% endif %}

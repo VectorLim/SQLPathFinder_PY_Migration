@@ -72,7 +72,7 @@ def update_history(
     return combined
 
 
-def process_csr(site, lots_df, ipm_df, recipients, cfg):
+def process_csr(site, lots_df, ipm_df, cfg):
     if cfg.get("dCSR") == "Y" and cfg.get("dATTB") == "Y":
         lots = lots_df["Lot_NCORisk"].drop_duplicates()
         logger.info(f"AED lot_contain enabled for {len(lots)} candidates")
@@ -98,6 +98,8 @@ def process_csr(site, lots_df, ipm_df, recipients, cfg):
     else:
         logger.info("AED action disabled: dCSR and dATTB must both be Y")
 
+
+def send_csr_report(ipm_df, recipients, cfg):
     title = "CWF_MLINCO_LOTHOLD"
     intro = "Lot on hold due to suspected MLI NCO. Lot will need to go through 100% XRAY (2846)"
     report = ipm_df.rename(columns=str.lower)

@@ -5,14 +5,14 @@ import os
 {% endif %}
 {% if mms %}from datetime import datetime
 {% endif %}
-{% if csr and csr.report %}from html import escape
+{% if report %}from html import escape
 from datasyncx.utils.send_mail import send_msg
 {% endif %}
 {% if mail %}import yaml
 {% endif %}
 {% if history or mms %}import pandas as pd
 {% endif %}
-{% if csr or history or mms %}import pylog
+{% if csr or report or history or mms %}import pylog
 
 logger = pylog.icmpcslog()
 {% endif %}
@@ -44,6 +44,7 @@ def load_recipients(site_dir):
 {% endif %}
 {% include "partials/history.py.j2" -%}
 {% include "partials/csr.py.j2" -%}
+{% include "partials/report.py.j2" -%}
 {% include "partials/mms.py.j2" -%}
 {% for source in sources -%}
 

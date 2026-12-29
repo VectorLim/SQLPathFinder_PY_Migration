@@ -1,7 +1,8 @@
 import re
+from dataclasses import replace
 
-from ..source.spfsql import Task
-from .model import Action, Stage, key, share, tables
+from .control import Conditional
+from .model import Action, key, share, tables
 
 
 def _fields(query):
@@ -22,118 +23,45 @@ def _fields(query):
     return fields
 
 
-def actions(steps):
-    i = 0
-    while i < len(steps):
-        guarded = isinstance(steps[i], Task) and steps[i].kind == "IF-THEN"
-        start = i + int(guarded)
-        stage = steps[start] if start < len(steps) else None
-        if isinstance(stage, Stage):
-            query = stage.query
-            dest = query.output.lower()
-            csr = dest.startswith("result_") and re.search(
-                r"\[(HOLD_LOT|AUTO_CONTAIN)\]", query.body, re.I
-            )
-            mms = dest == "spfmmstmp.csv"
-            switch = "DCSR" if csr else "DMWF"
-            if guarded and not (
-                [v.upper() for v in steps[i].args[:3]] == [f"VAR(<<<{switch}>>>)", "EQS", "Y"]
-                and not any(steps[i].args[3:])
-            ):
-                guarded = False
-                stage = None
-            if stage and (csr or mms):
-                [(source, _)] = tables(query)
-                fields = _fields(query)
-                i = start + 1
-                if i < len(steps) and isinstance(move := steps[i], Task):
-                    if (
-                        csr
-                        and move.kind == "ROBOCOPY"
-                        and move.args[0].lower().startswith("result_")
-                        and share(move.args[2])[0] == "CSRPATH"
-                    ):
-                        i += 1
-                    elif mms and move.kind == "DELIVER" and key(move.args[0]) == dest:
-                        fields = {
-                            name: fields.get(name.upper(), "''") for name in move.body.split(",")
-                        }
-                        i += 1
-                if guarded:
-                    if not (
-                        i < len(steps) and isinstance(steps[i], Task) and steps[i].kind == "END-IF"
-                    ):
-                        raise ValueError(f"Unexpected operations in {switch} block")
-                    i += 1
-                report = None
-                if (
-                    csr
-                    and i < len(steps)
-                    and isinstance(r := steps[i], Task)
-                    and r.kind == "HTML-REPORT"
-                    and r.output.upper().startswith("EMAIL:")
-                ):
-                    report = r
-                    i += 1
-                yield Action("CSR" if csr else "MMS", source, fields, report)
-                continue
-        yield steps[i]
-        i += 1
+def projection(stage):
+    query = stage.query
+    dest = query.output.lower()
+    if dest == "spfmmstmp.csv":
+        kind = "MMS"
+    elif dest.startswith("result_") and re.search(r"\[(HOLD_LOT|AUTO_CONTAIN)\]", query.body, re.I):
+        kind = "CSR"
+    else:
+        return stage
+    [(source, _)] = tables(query)
+    return Action(kind, source, _fields(query))
 
 
-def early_exits(steps):
-    """Only flatten terminal raw/screen/candidate guards with the same dependencies."""
+def attach(action, task):
+    """Bind a matching file delivery to its action."""
+    if action.kind == "MMS":
+        if task.kind != "DELIVER" or key(task.args[0]) != "spfmmstmp.csv":
+            return False
+        action.fields = {
+            name: action.fields.get(name.upper(), "''") for name in task.body.split(",")
+        }
+        return True
+    return (
+        task.kind == "ROBOCOPY"
+        and task.args[0].lower().startswith("result_")
+        and share(task.args[2])[0] == "CSRPATH"
+    )
 
-    def guard(test, stage):
-        return (
-            key(test.name) == key(stage.output)
-            and test.args[1:3] == ["GT", "0"]
-            and not any(test.args[3:])
-        )
 
-    match steps:
-        case [
-            Task(kind="START-MACRO", args=[config, *_]),
-            *extracts,
-            Stage() as raw,
-            Task(kind="IF-THEN") as check,
-            Stage() as screen,
-            Stage() as lots,
-            Task(kind="END-IF"),
-            Task(kind="IF-THEN") as signal,
-            Action(kind="CSR") as csr,
-            Task(kind="ALWAYS"),
-            Task(kind="SMARTAPPEND") as append,
-            Task(kind="SPFRENAME", args=[old, new, *_]),
-            Task(kind="ROBOCOPY", args=[file, _, dest, *_]),
-            Task(kind="END-IF"),
-            Task(kind="END-IF"),
-            Task(kind="IF-THEN") as again,
-            Action(kind="MMS") as mms,
-            Task(kind="END-IF"),
-            Task(kind="END-MACRO"),
-        ] if (
-            key(config) == "configsets.csv"
-            and all(isinstance(s, Stage) for s in extracts)
-            and guard(check, raw)
-            and guard(signal, lots)
-            and guard(again, lots)
-            and key(csr.source) == key(lots.output)
-            and key(mms.source) == key(screen.output)
-            and list(map(key, append.args[:2])) == ["hist.csv", key(lots.output)]
-            and key(old) == "hist.csv"
-            and key(new) == key(file) == "hist.txt"
-            and "IREPOP" in dest
-        ):
-            return [
-                *extracts,
-                raw,
-                Task({}, "", "EMPTY-RAW", [raw.output]),
-                screen,
-                lots,
-                Task({}, "", "EMPTY-LOTS", [lots.output]),
-                csr,
-                append,
-                mms,
-            ]
-    return steps
+def report_for(previous, task):
+    """Keep the email at its own source position, outside the AED switch."""
+    if (
+        task.kind != "HTML-REPORT"
+        or not task.output.upper().startswith("EMAIL:")
+        or len(task.args) != 1
+    ):
+        return None
+    if isinstance(previous, Conditional) and len(previous.body) == 1 and previous.otherwise is None:
+        previous = previous.body[0]
+    if isinstance(previous, Action) and previous.kind == "CSR":
+        return replace(task, kind="CSR-REPORT")
+    return None

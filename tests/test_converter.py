@@ -16,11 +16,13 @@ import pytest
 
 from vg2c import convert_file
 from vg2c.cli import main
-from vg2c.generator import TEMPLATES, ops_catalog
+from vg2c.emitters import files
+from vg2c.generator.scaffold import TEMPLATES
 from vg2c.source import load, native
 from vg2c.source.spfsql import parse
 from vg2c.workflow import normalize
-from vg2c.workflow.model import Stage, share
+from vg2c.workflow.control import Conditional
+from vg2c.workflow.model import share
 
 ROOT = Path(__file__).parents[1]
 GOLD = ROOT.parent / "NGICMPCS_CWFNCO_CSR_IAM/ICMPCS_CWFNCO_CSR_IAM.txt"
@@ -178,7 +180,9 @@ def test_sites_and_nonportable_calls(tmp_path):
     project = build(tmp_path, text)
     review(project)
     source = (project / "main.py").read_text()
-    assert source.count('load_site_var("CSRPATH")') == 1
+    for site in ["AZ", "CD", "KM", "VN"]:
+        assert f'if site == "{site}":' in source
+    assert source.count('load_site_var("CSRPATH")') == 4
     assert "CL_SITE" not in source and "configsets" not in source and "JMP" not in source
     assert (
         "legacy_win.foobar()" in source and "FooBar.exe" in (project / "legacy_win.py").read_text()
@@ -299,7 +303,7 @@ def test_wait_and_archives(tmp_path, offline):
     work = next((project / "KM/output").iterdir())
     assert (work / "unpacked/note.txt").read_text() == "abc"
     with pytest.raises(TimeoutError):
-        ops_catalog.wait_file(work / "missing", 0)
+        files.wait_file(work / "missing", 0)
 
 
 def test_reports_and_attachments(tmp_path, offline):
@@ -333,7 +337,7 @@ def test_plain_templates_and_append(tmp_path, offline, monkeypatch):
     assert os.environ["offline"] == "offline-test"
     path = tmp_path / "rows.csv"
     rows = pd.DataFrame({"id": ["01", "02"]})
-    ops_catalog.smart_append(path, rows, pd.DataFrame({"id": ["02", "03"]}))
+    files.smart_append(path, rows, pd.DataFrame({"id": ["02", "03"]}))
     assert path.read_text().splitlines() == ["id", "01", "02", "03"]
 
 
@@ -344,7 +348,7 @@ def test_real_workflow_offline(tmp_path, offline):
     mars, aries = offline.data.MarsReader.return_value, offline.data.AriesReader.return_value
     mars.read.return_value = pd.DataFrame()
     aries.read.return_value = pd.DataFrame()
-    assert app.handle() == (True, "No raw records", "")
+    assert app.handle() == (True, "Workflow completed", "candidates=0")
     aries.read.assert_not_called()
     offline.logger.info.assert_any_call("Step 02 [aries_data]: completed (0 rows)")
     site = tmp_path / app.script_name / "KM"
@@ -354,7 +358,7 @@ def test_real_workflow_offline(tmp_path, offline):
     mars.read.return_value = pd.DataFrame(
         [dict(LOT_1="001", OPERATION_1="2303", NEWQTY1=5, PATCH_SLI="X", INTERPOSER_SLI="Y")]
     )
-    assert app.handle() == (True, "No new candidate lots", "")
+    assert app.handle() == (True, "Workflow completed", "candidates=0")
     offline.mail.assert_not_called()
     row = dict(
         facility="A15",
@@ -405,7 +409,10 @@ def test_real_workflow_offline(tmp_path, offline):
     assert rows.loc[
         0, ["IMPACT_LOT_VI", "PRODGROUP3", "ENTITY", "ALARMTYPE", "EMAIL"]
     ].tolist() == ["001", "g", "T", "IAM_CWF_NCO", "test@example.invalid"]
-    assert app.handle() == (True, "No new candidate lots", "") and offline.mail.call_count == 1
+    assert (
+        app.handle() == (True, "Workflow completed", "candidates=0")
+        and offline.mail.call_count == 1
+    )
     messages = "\n".join(call.args[0] for call in offline.logger.info.call_args_list)
     for msg in (
         "MARS returned",
@@ -445,18 +452,18 @@ def test_aed_gating_and_positional_test_calls(tmp_path, offline, monkeypatch):
     )
     ipm = app.query_ipm_data(raw)
     cfg = {"dATTB": "Y", "dCSR": "N", "dCCB": "ref"}
-    ops.process_csr("KM", lots, ipm, [], cfg)
+    ops.process_csr("KM", lots, ipm, cfg)
     ops.process_mms("KM", ipm, [], cfg)
     assert not (tmp_path / "mms").exists()
     offline.client.assert_not_called()
     cfg["dCSR"] = "Y"
     offline.client.return_value.lot_contain.return_value = {"status": "OK"}
-    ops.process_csr("KM", lots, ipm, [], cfg)
+    ops.process_csr("KM", lots, ipm, cfg)
     offline.client.assert_called_once_with(facility="A15")
     offline.client.return_value.lot_contain.assert_called_once_with("001", "2303", "ref")
     offline.logger.info.assert_any_call("AED lot_contain lot=001, status=OK")
     monkeypatch.setenv("ENV_MODE", "test")
-    ops.process_csr("KM", lots, ipm, [], cfg)
+    ops.process_csr("KM", lots, ipm, cfg)
     offline.helper.assert_called_once_with(facility="KM")
     remote = offline.helper.return_value.import_remote_method
     remote.assert_called_once_with("utils.aed_api", "AEDAPIClient", "lot_contain")
@@ -616,18 +623,24 @@ def test_native_corpus(tmp_path, source):
 def test_csr_workflow_order():
     tasks, names = load(ROOT / "CSR_IAM_v2.txt")
     steps = normalize(tasks, names)
-    assert [step.name if isinstance(step, Stage) else step.kind for step in steps] == [
-        "mars_data",
-        "aries_data",
-        "parmi_ipm_raw",
-        "EMPTY-RAW",
-        "ipm_data",
-        "lot_for_csr",
-        "EMPTY-LOTS",
-        "CSR",
-        "SMARTAPPEND",
-        "MMS",
+    *extracts, raw, signal, mms = steps
+    assert [step.name for step in extracts] == ["mars_data", "aries_data", "parmi_ipm_raw"]
+    assert all(isinstance(step, Conditional) for step in (raw, signal, mms))
+    assert [step.test.name.lower() for step in (raw, signal, mms)] == [
+        "parmi_ipm_raw.csv",
+        "data.csv",
+        "data.csv",
     ]
+    assert [stage.name for stage in raw.body] == ["ipm_data", "lot_for_csr"]
+    gate, report, update = signal.body
+    assert isinstance(gate, Conditional)
+    assert gate.test.args[:3] == ["VAR(<<<DCSR>>>)", "EQS", "Y"]
+    assert [op.kind for op in gate.body] == ["CSR"]
+    assert (report.kind, update.kind) == ("CSR-REPORT", "SMARTAPPEND")
+    [submission] = mms.body
+    assert isinstance(submission, Conditional)
+    assert submission.test.args[:3] == ["VAR(<<<DMWF>>>)", "EQS", "Y"]
+    assert [op.kind for op in submission.body] == ["MMS"]
 
 
 def test_three_embedded_queries(tmp_path, monkeypatch, offline):
@@ -674,3 +687,88 @@ def test_query_prefix_and_collisions(tmp_path):
     assert "query_query_" not in main
     assert "query_lots()" in main and "query_lots_2()" in main
     assert "query_step_1()" in main
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        ["{ELSE}"],
+        ["{END-IF}"],
+        ["{START-MACRO} rows.csv", "{END-IF}"],
+        ["{IF-THEN} x EQ Y", "{ELSE}", "{ELSE}", "{END-IF}"],
+        ["{IF-THEN} x EQ Y", "{END-MACRO}"],
+        ["{START-MACRO} rows.csv"],
+    ],
+)
+def test_mismatched_blocks_are_rejected(tmp_path, markers):
+    with pytest.raises(ValueError, match="Unmatched|Missing"):
+        build(tmp_path, "".join(map(tool, markers)))
+    assert not (tmp_path / "NGICMPCS_MY_TASK").exists()
+
+
+def test_preserve_nested_loop_and_else(tmp_path, offline):
+    text = block("/ENGINE=SQLite\n/CSV=rows.csv", "SELECT 'a' AS flag UNION ALL SELECT 'b'")
+    text += tool("{START-MACRO} rows.csv")
+    text += tool("{IF-THEN} flag EQ a")
+    text += block("/WRITE-FILE=Y\n/CSV=first.txt", "first")
+    text += tool("{ELSE}") + block("/WRITE-FILE=Y\n/CSV=second.txt", "second")
+    text += tool("{END-IF}") + tool("{END-MACRO}")
+    text += block("/WRITE-FILE=Y\n/CSV=after.txt", "after")
+    project = build(tmp_path, text)
+    assert offline.load(project).handle()[0]
+    work = next((project / "KM/output").iterdir())
+    assert {p.name for p in work.iterdir()} == {"first.txt", "second.txt", "after.txt"}
+
+
+def test_skipped_query_does_not_skip_later_operations(tmp_path, offline):
+    text = block("/ENGINE=SQLite\n/CSV=empty.csv", "SELECT 1 AS lot WHERE 0")
+    text += tool("{ROWS-IN-FILE} empty.csv n") + tool("{IF-THEN} n GT 0")
+    text += block("/ENGINE=SQLite\n/CSV=lots.csv", "SELECT 1 AS lot")
+    text += tool("{END-IF}") + tool("{ROWS-IN-FILE} lots.csv m")
+    text += tool("{IF-THEN} m GT 0") + block("/WRITE-FILE=Y\n/CSV=unexpected.txt", "wrong")
+    text += tool("{END-IF}") + block("/WRITE-FILE=Y\n/CSV=after.txt", "after")
+    text += tool("{IF-THEN} m GT 0") + block("/WRITE-FILE=Y\n/CSV=terminal.txt", "wrong")
+    text += tool("{END-IF}")
+    project = build(tmp_path, text)
+    main = (project / "main.py").read_text()
+    assert main.count("if not lots_df.empty:") == 2
+    assert offline.load(project).handle()[0]
+    work = next((project / "KM/output").iterdir())
+    assert [p.name for p in work.iterdir()] == ["after.txt"]
+
+
+@pytest.mark.parametrize(("site", "expected"), [("KM", "yes"), ("AZ", "no")])
+def test_branch_output_is_shared_by_filename(tmp_path, offline, monkeypatch, site, expected):
+    monkeypatch.setenv("SITE", site)
+    text = tool("{IF-THEN} VAR(<<<CL_SITE>>>) EQS KM")
+    text += block("/ENGINE=SQLite\n/CSV=choice.csv", "SELECT 'yes' AS selected")
+    text += tool("{ELSE}")
+    text += block("/ENGINE=SQLite\n/CSV=choice.csv", "SELECT 'no' AS selected")
+    text += tool("{END-IF}") + tool("ZIP choice.csv result.zip")
+    project = build(tmp_path, text)
+    app = offline.load(project)
+    monkeypatch.setattr(app, "get_site_tz", lambda site: None)
+    assert app.handle()[0]
+    work = next((project / site / "output").iterdir())
+    with ZipFile(work / "result.zip") as archive:
+        assert archive.read("choice.csv").decode().splitlines() == ["selected", expected]
+
+
+def test_csr_report_runs_with_switches_off(tmp_path, offline, monkeypatch):
+    project = convert_file(ROOT / "CSR_IAM_v2.txt", tmp_path / "app")
+    app = offline.load(project)
+    data = pd.DataFrame({"lot": ["001"]})
+    for name in ["mars_data", "aries_data", "parmi_ipm_raw", "ipm_data", "lot_for_csr"]:
+        monkeypatch.setattr(app, "query_" + name, Mock(return_value=data))
+    calls = Mock()
+    for name in ["process_csr", "send_csr_report", "update_history", "process_mms"]:
+        monkeypatch.setattr(app.ops, name, getattr(calls, name))
+    assert app.handle()[0]
+    assert [call[0] for call in calls.mock_calls] == ["send_csr_report", "update_history"]
+
+
+def test_registry_rejects_duplicate_aliases():
+    from vg2c.emitters.registry import Registry
+
+    with pytest.raises(ValueError, match="Duplicate emitter for SPFCOPY"):
+        Registry(files.CopyEmitter(), files.CopyEmitter())

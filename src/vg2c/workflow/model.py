@@ -67,7 +67,6 @@ class Action:
     kind: str
     source: str
     fields: dict[str, str]
-    report: Task | None = None
 
 
 def merge_keys(task):

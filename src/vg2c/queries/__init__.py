@@ -27,7 +27,7 @@ class QueryBuilder:
 
     def __init__(self, stage, context, number):
         self.task, self.name = stage.query, stage.name
-        self.notes = context.notes
+        self.notes = context.plan.notes
         self.module = f"q{number:02}_{stage.name}"
         self.step = f"Step {number:02} [{stage.name}]"
         self.imports, self.constants, self.params, self.lines = set(), {}, {}, []

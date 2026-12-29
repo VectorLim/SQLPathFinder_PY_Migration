@@ -56,8 +56,7 @@ def _handle(
     work = site_dir / "output" / datetime.now(pylog.site_tz).strftime("%Y%m%d_%H%M%S_%f")
     work.mkdir(parents=True)
 {% endif %}
-{% for frame in defaults %}
-    {{ frame }} = pd.DataFrame()
+{% for frame in defaults %}    {{ frame }} = pd.DataFrame()
 {% endfor %}
 {% if history %}
     hist_path = site_dir / "HIST/HIST.txt"

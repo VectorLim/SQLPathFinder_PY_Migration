@@ -4,6 +4,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from .emitters.planner import plan_workflow
 from .generator import generate
 from .source import load
 from .workflow import normalize
@@ -19,9 +20,10 @@ def convert_file(input_path, output_dir=None, script_name=None) -> Path:
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         raise FileExistsError(f"Output is not an empty directory: {target}")
     tasks, names = load(source)
-    steps = normalize(tasks, names)
+    workflow = normalize(tasks, names)
+    plan = plan_workflow(workflow)
     with destination(target) as project:
-        generate(project, name, steps)
+        generate(project, name, plan)
     return target
 
 

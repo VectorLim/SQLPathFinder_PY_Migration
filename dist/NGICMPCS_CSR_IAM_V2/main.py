@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import ops
+import pandas as pd
 import pylog
 from datasyncx import email_on_exception
 from dotenv import load_dotenv
@@ -116,23 +117,26 @@ def _handle(
 ) -> tuple[bool, str, str]:
     recipients = ops.load_recipients(site_dir)
 
+    lot_for_csr_df = pd.DataFrame()
+    ipm_data_df = pd.DataFrame()
+
     hist_path = site_dir / "HIST/HIST.txt"
     history_df = ops.read_history(hist_path)
 
     mars_data_df = query_mars_data(site)
     aries_data_df = query_aries_data(mars_data_df, site)
     parmi_ipm_raw_df = query_parmi_ipm_raw(mars_data_df, aries_data_df)
-    if parmi_ipm_raw_df.empty:
-        logger.info("No raw records returned; finishing early")
-        return True, "No raw records", ""
-    ipm_data_df = query_ipm_data(parmi_ipm_raw_df)
-    lot_for_csr_df = query_lot_for_csr(ipm_data_df, history_df)
-    if lot_for_csr_df.empty:
-        logger.info("No new candidate lots after history deduplication")
-        return True, "No new candidate lots", ""
-    ops.process_csr(site, lot_for_csr_df, ipm_data_df, recipients, cfg)
-    ops.update_history(hist_path, history_df, lot_for_csr_df)
-    ops.process_mms(site, ipm_data_df, recipients, cfg)
+    if not parmi_ipm_raw_df.empty:
+        ipm_data_df = query_ipm_data(parmi_ipm_raw_df)
+        lot_for_csr_df = query_lot_for_csr(ipm_data_df, history_df)
+    if not lot_for_csr_df.empty:
+        if cfg["dCSR"] == "Y":
+            ops.process_csr(site, lot_for_csr_df, ipm_data_df, cfg)
+        ops.send_csr_report(ipm_data_df, recipients, cfg)
+        history_df = ops.update_history(hist_path, history_df, lot_for_csr_df)
+    if not lot_for_csr_df.empty:
+        if cfg["dMWF"] == "Y":
+            ops.process_mms(site, ipm_data_df, recipients, cfg)
 
     logger.info(f"Completed {script_name} for site={site} (candidates={len(lot_for_csr_df)})")
     return True, "Workflow completed", f"candidates={len(lot_for_csr_df)}"

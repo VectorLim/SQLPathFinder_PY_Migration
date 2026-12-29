@@ -2,38 +2,7 @@ import fnmatch
 import re
 
 from ..source.spfsql import Task
-from .model import key, share
-
-
-def site_branches(tasks):
-    """Fold equivalent site copies only. Preserve conditions for different operations."""
-    i = 0
-    while i < len(tasks):
-        branches = []
-        end = i
-        while end + 2 < len(tasks):
-            test, copy, close = tasks[end : end + 3]
-            if not (
-                test.kind == "IF-THEN"
-                and len(test.args) >= 3
-                and "CL_SITE" in test.args[0].upper()
-                and test.args[1].upper() in ("EQS", "EQ", "==")
-                and not any(test.args[3:])
-                and close.kind == "END-IF"
-                and copy.kind in ("SPFCOPY", "ROBOCOPY", "COPY")
-            ):
-                break
-            signature = copy.kind, [share(arg) for arg in copy.args]
-            if branches and signature != branches[0][0]:
-                break
-            branches.append((signature, copy))
-            end += 3
-        if len(branches) > 1:
-            yield branches[0][1]
-            i = end
-        else:
-            yield tasks[i]
-            i += 1
+from .model import key
 
 
 def deliveries(tasks):
@@ -41,7 +10,7 @@ def deliveries(tasks):
     i = 0
     while i < len(tasks):
         group = tasks[i : i + 6]
-        if [t.kind for t in group] == [
+        if [t.kind for t in group if isinstance(t, Task)] == [
             "WRITE-FILE",
             "QUERY",
             "SMARTAPPEND",

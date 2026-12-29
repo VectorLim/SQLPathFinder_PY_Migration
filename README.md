@@ -37,16 +37,22 @@ See the [generated CSR example](dist/NGICMPCS_CSR_IAM_V2/main.py) and its [five 
 
 ## Translation pipeline
 
-`src/vg2c/project.py` coordinates conversion and publishes the project only after validation.
+`src/vg2c/project.py` coordinates four stages. Only the last stage writes to the output directory.
 
-1. `source/` reads exported text or asks SQLPathFinder for an export. Both paths use the same SPFSQL parser.
-2. `workflow/` keeps each business query in its own stage (including intermediate .tab outputs), recognizes action sequences and early exits, then assigns unique module names.
-3. `generator/build.py` walks the steps in order. A per-conversion `WorkflowContext` tracks results, files and control flow. Each `queries/QueryBuilder` builds one query module using SQL rewrites and bindings from `queries/sql.py` and `queries/bindings.py`.
-4. `generator/__init__.py` renders the project, checks Python syntax and runs Ruff. The site, history, CSR and MMS templates live in `templates/partials/`.
+1. **Read the source.** `source/` obtains an SPFSQL export from native VG2 or reads a TXT export. Both use the same parser.
+2. **Build the workflow.** `workflow/control.py` pairs IF, ELSE and macro markers into nested blocks. Invalid nesting stops conversion. `workflow/transform.py` resolves row checks, query outputs, reports and deliveries within each branch. The SOIMS adapter supplies site setup and the run log. The recognized history transaction becomes one atomic update.
+3. **Plan the Python project.** `emitters/planner.py` walks the blocks in source order. The registry selects an emitter for each node. `queries/` prepares the SQL, input bindings and Python for one numbered module per business query. The resulting `ProjectPlan` contains the workflow, query modules, runtime helpers and deployment assets.
+4. **Render and validate.** `generator/scaffold.py` copies static files, `generator/renderer.py` fills the templates and `generator/validate.py` checks Python syntax and runs Ruff. The converter publishes the staging directory only after these checks succeed.
 
-To add a utility, implement a handler in `generator/handlers/` and map its aliases in that package's `HANDLERS` dictionary. Use `context.call` for helpers from `generator/ops_catalog.py`. Keep each helper self-contained with local imports so only selected functions ship in the generated project. Add an offline conversion test for the new utility.
+### Reading the CSR example
 
-The full `CSR_IAM_v2.txt` regression covers the raw pull, IPM screening, history deduplication, CSR, history update and MMS in that order.
+The raw-data check encloses screening and history deduplication. A skipped query leaves an empty DataFrame for later row checks. The two candidate checks stay separate. The first controls CSR, reporting and history. The second controls MMS. The CSR email sits outside the AED switch, so disabling AED still allows the report. An empty run reaches normal completion with `candidates=0`.
+
+### Adding a utility
+
+1. Choose a module under `emitters/`. Put the standalone runtime function beside its emitter, with runtime imports inside the function. See `emitters/archive.py` for an example.
+2. Subclass `Emitter`, declare the accepted command aliases in `kinds`, and implement `emit(task, ctx)`. Use `ctx.frame` for DataFrames, `ctx.path` for translated paths, and `ctx.add(ctx.call(helper, ...))` to include a helper once and emit its call.
+3. Add the emitter to `emitters/registry.py`. Duplicate aliases are rejected. Add an offline conversion test covering the generated call and its runtime effect.
 
 ## Offline verification
 

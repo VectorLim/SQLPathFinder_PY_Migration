@@ -28,13 +28,13 @@ def text(value):
 COMPARISONS = dict(GT=">", GE=">=", LT="<", LE="<=", EQ="==", EQS="==", NES="!=", NE="!=")
 
 
-def condition(c, task, left, op, right):
+def condition(ctx, task, left, op, right):
     if op != "==":
         if op.upper() not in COMPARISONS:
             raise ValueError(f"Unsupported IF comparison {op}")
         op = COMPARISONS[op.upper()]
     if task.name and left == task.args[0]:
-        df = c.frame(task.name)
+        df = ctx.frame(task.name)
         return f"not {df}.empty" if (op, right) == (">", "0") else f"len({df}) {op} {int(right)}"
     name = left.removeprefix("VAR(").removesuffix(")")
     expr = text(name if "<<<" in name else f"<<<{name}>>>")
