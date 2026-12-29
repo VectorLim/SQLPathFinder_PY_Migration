@@ -14,11 +14,13 @@ from zipfile import ZipFile
 import pandas as pd
 import pytest
 
-from vg2c import convert_file, vg2_bridge
+from vg2c import convert_file
 from vg2c.cli import main
 from vg2c.generator import TEMPLATES, ops_catalog
-from vg2c.normalizer import share
-from vg2c.parser import parse
+from vg2c.source import load, native
+from vg2c.source.spfsql import parse
+from vg2c.workflow import normalize
+from vg2c.workflow.model import Stage, share
 
 ROOT = Path(__file__).parents[1]
 GOLD = ROOT.parent / "NGICMPCS_CWFNCO_CSR_IAM/ICMPCS_CWFNCO_CSR_IAM.txt"
@@ -154,7 +156,7 @@ def test_native_bridge(monkeypatch, tmp_path):
         if len(outputs) > 1:
             out.write_text(block("/ENGINE=SQLite\n/CSV=data.csv", "select 1"))
 
-    monkeypatch.setattr(vg2_bridge, "subprocess", SimpleNamespace(run=export))
+    monkeypatch.setattr(native, "subprocess", SimpleNamespace(run=export))
     with pytest.raises(ValueError, match="nonempty"):
         convert_file(path)
     project = convert_file(path, script_name="NGICMPCS_Demo")
@@ -602,3 +604,21 @@ def test_native_corpus(tmp_path, source):
         text = convert_file(GOLD, tmp_path / "text")
         for path in project.rglob("*.py"):
             assert path.read_bytes() == (text / path.relative_to(project)).read_bytes()
+
+
+def test_csr_workflow_order():
+    tasks, names = load(ROOT / "CSR_IAM_v2.txt")
+    steps = normalize(tasks, names)
+    assert [
+        (step.name, len(step.queries)) if isinstance(step, Stage) else step.kind
+        for step in steps
+    ] == [
+        ("parmi_ipm_raw", 3),
+        "EMPTY-RAW",
+        ("ipm_data", 1),
+        ("lot_for_csr", 1),
+        "EMPTY-LOTS",
+        "CSR",
+        "SMARTAPPEND",
+        "MMS",
+    ]

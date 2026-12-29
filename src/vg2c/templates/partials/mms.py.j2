@@ -1,0 +1,20 @@
+{% if mms %}
+def process_mms(site, source, recipients, cfg):
+    if cfg.get("dMWF") != "Y":
+        logger.info("dMWF=N: skipping MMS workflow submission")
+        return
+    logger.info("dMWF=Y: MMS workflow submission enabled")
+    now = datetime.now(pylog.site_tz)
+    source = source.rename(columns=str.lower)
+    output = pd.DataFrame({
+{% for column, expression in mms.items() %}
+        {{ column|repr }}: {{ expression }},
+{% endfor %}
+    }, index=source.index).drop_duplicates()
+    destination = Path(load_site_var("MIPPATH")[site])
+    destination.mkdir(parents=True, exist_ok=True)
+    username = os.environ["username"].split("\\")[-1]
+    path = destination / f"{now:%Y%m%d%H%M%S}_{username}_output.pickle.csv"
+    output.to_csv(path, index=False)
+    logger.info(f"MMS wrote {path} ({len(output)} rows)")
+{% endif %}

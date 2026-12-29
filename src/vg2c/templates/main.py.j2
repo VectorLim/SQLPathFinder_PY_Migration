@@ -23,70 +23,7 @@ dATTB,N,Enable AED actions
 """
 
 
-def get_site() -> str:
-    site = os.getenv("SITE", "").strip()
-    if not site:
-        raise RuntimeError("Environment variable SITE is not set")
-    return site
-
-
-def get_base_path() -> Path:
-    if get_env_mode() == "production":
-        return Path(ICMPCS_MOUNT)
-    site = get_site()
-    paths = ops.load_site_var("ICMPCS_PATH")
-    if site not in paths:
-        raise RuntimeError(f"No ICMPCS_PATH entry for site {site}")
-    return Path(paths[site]["host"])
-
-
-def _create_structure(root: Path) -> Path:
-    site_dir = root / script_name / get_site()
-    for filename in ("CONFIG/email_list.txt", "HIST/HIST.txt"):
-        path = site_dir / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.touch()
-    return site_dir
-
-
-def setup_folders() -> Path:
-    return _create_structure(get_base_path())
-
-
-def get_site_tz() -> timezone:
-    site = get_site()
-    offsets = ops.load_site_var("TZONE")
-    if site not in offsets:
-        raise RuntimeError(f"No TZONE entry for site {site}")
-    offset = offsets[site]
-    hours, minutes = map(int, offset.lstrip("+-").split(":"))
-    sign = -1 if offset.startswith("-") else 1
-    return timezone(sign * timedelta(hours=hours, minutes=minutes))
-
-
-def read_config_values(site_dir: Path) -> dict[str, str]:
-    path = site_dir / "CONFIG/config.txt"
-    if not path.exists():
-        with path.open("x", encoding="utf-8") as stream:
-            stream.write(CONFIG_TXT_DEFAULT)
-    with path.open(newline="", encoding="utf-8-sig") as stream:
-        cfg = {r["Parameter"].strip(): r["Value"].strip()
-               for r in csv.DictReader(stream) if r.get("Parameter")}
-    for name in ("dCSR", "dMWF", "dATTB"):
-        cfg[name] = cfg.get(name, "N").upper()
-    return cfg
-
-
-def append_run_log(
-    site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
-) -> None:
-    switches = [config.get(name, "") for name in ("dCSR", "dMWF", "dATTB")]
-    with (site_dir / "VF_CE.txt").open("a", newline="", encoding="utf-8") as stream:
-        csv.writer(stream).writerow([start_time, end_time, get_site(), *switches])
-
-
-@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")
+{% include "partials/site.py.j2" -%}
 def handle(
     job_id: str | None = None, context: str | None = None,
     header: str | None = None, body: str | None = None,

@@ -33,17 +33,10 @@ def generate(root, name, tasks):
         content = env.get_template((template or file) + ".j2").render(**context)
         (root / file).write_text(content, encoding="utf-8", newline="\n")
 
-    root.mkdir()
-    (root / "query").mkdir()
-    for folder in ("config", ".github"):
-        shutil.copytree(TEMPLATES / folder, root / folder)
-    for source, target in STATIC.items():
-        shutil.copyfile(TEMPLATES / source, root / target)
-
-    flow, assignments = build_steps(tasks)
-    workflow, used = _workflow(flow, assignments)
-    for module, _, context in flow.stages:
-        render(f"query/{module}.py", "query_step.py", **context)
+    copy_scaffold(root)
+    flow, workflow, used = build_steps(tasks)
+    for query in flow.stages:
+        render(f"query/{query.module}.py", "query_step.py", **query.template_context())
     render(
         "ops.py",
         sources=[inspect.getsource(fn) for fn in flow.operations.values()],
@@ -71,8 +64,12 @@ def generate(root, name, tasks):
     )
     render("requirements.txt", html="html_report" in flow.operations)
     render("dockerfile", legacy=flow.stubs, assets=flow.assets)
-    stages = [(module, _label(t)) for module, t, _ in flow.stages]
+    stages = [(q.module, _label(q.stage)) for q in flow.stages]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(flow.notes)))
+    validate(root)
+
+
+def validate(root):
     for file in root.rglob("*.py"):
         ast.parse(file.read_text(encoding="utf-8"), filename=file.name)
     ruff = [sys.executable, "-m", "ruff"]
@@ -85,18 +82,17 @@ def generate(root, name, tasks):
     subprocess.run([*ruff, "format", *flags, "."], cwd=root, check=True)
 
 
-def _workflow(c, assignments):
-    tree = ast.parse("\n".join(c.lines))
-    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-    # A terminal query must still run even if no later step consumes its result.
-    for index, name in assignments.items():
-        if name not in used:
-            c.lines[index] = c.lines[index].replace(f"{name} = ", "", 1)
-    return "\n".join(c.lines), used
-
-
 def _label(stage):
     return " → ".join(
         "SQLite" if q.sqlite else q.options.get("NODE", "Oracle").split(".")[-1].strip("<>")
         for q in stage.queries
     )
+
+
+def copy_scaffold(root):
+    root.mkdir()
+    (root / "query").mkdir()
+    for folder in ("config", ".github"):
+        shutil.copytree(TEMPLATES / folder, root / folder)
+    for source, target in STATIC.items():
+        shutil.copyfile(TEMPLATES / source, root / target)

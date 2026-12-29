@@ -6,15 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-
-def read_text(path: Path) -> str:
-    data = path.read_bytes()
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return data.decode("cp1252")
+from .text import read_text
 
 
 def step_names(text: str) -> dict[str, str]:
@@ -39,14 +31,18 @@ def step_names(text: str) -> dict[str, str]:
     return names
 
 
-def transcribe(source: Path) -> tuple[str, dict[str, str]]:
+def executable() -> Path:
     home = Path(os.getenv("SQLPATHFINDER_HOME") or Path.home() / "My Programs/SQLPathFinder3")
     exe = (home / "sqlpathfinder3.exe").resolve()
     if not exe.is_file():
         raise FileNotFoundError(
             "sqlpathfinder3.exe missing. Set SQLPATHFINDER_HOME or use a .txt export."
         )
-    names = step_names(read_text(source))
+    return exe
+
+
+def transcribe(source: Path) -> str:
+    exe = executable()
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "workflow.txt"
         subprocess.run(
@@ -58,4 +54,4 @@ def transcribe(source: Path) -> tuple[str, dict[str, str]]:
         )
         if not output.is_file() or not output.stat().st_size:
             raise ValueError("SQLPathFinder did not produce a nonempty /SPFSQL export")
-        return read_text(output), names
+        return read_text(output)

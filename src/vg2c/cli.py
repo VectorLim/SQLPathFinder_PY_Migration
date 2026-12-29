@@ -19,12 +19,12 @@ def choose_file():
         root.destroy()
 
 
-def main():
+def main(argv=None):
     cli = argparse.ArgumentParser(description="Generate a standalone NG-ICMPCS SOIMS project.")
     cli.add_argument("input", nargs="?", help=".vg2 or exported .txt (opens picker if omitted)")
     cli.add_argument("-o", "--output-dir", help="Exact destination directory")
     cli.add_argument("--name", help="SOIMS script name")
-    args = cli.parse_args()
+    args = cli.parse_args(argv)
     try:
         source = args.input or choose_file()
         if source:

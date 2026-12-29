@@ -32,7 +32,7 @@ package-dir = {"" = "src"}
 include-package-data = true
 
 [tool.setuptools.package-data]
-vg2c = ["templates/*", "templates/config/*", "templates/.github/*.md", "templates/.github/agents/*.md", "templates/.github/skills/*/*.md"]
+vg2c = ["templates/*", "templates/partials/*.j2", "templates/config/*", "templates/.github/*.md", "templates/.github/agents/*.md", "templates/.github/skills/*/*.md"]
 vg2c_companion = ["observer_helper/*.cs"]
 
 [tool.setuptools.packages.find]

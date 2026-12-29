@@ -1,0 +1,26 @@
+{% if history %}
+def read_history(hist_path: Path) -> pd.DataFrame:
+    try:
+        history = pd.read_csv(hist_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        history = pd.DataFrame()
+    logger.info(f"Loaded {len(history)} historical records from {hist_path}")
+    return history
+
+
+def update_history(hist_path: Path, history_df: pd.DataFrame, new_lots_df: pd.DataFrame) -> pd.DataFrame:
+    if len(history_df.columns):
+        new_lots_df = new_lots_df.rename(columns={new_lots_df.columns[0]: history_df.columns[0]})
+    previous = history_df.drop_duplicates()
+    combined = pd.concat([previous, new_lots_df], ignore_index=True).drop_duplicates()
+    hist_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = NamedTemporaryFile(mode="w", dir=hist_path.parent, encoding="utf-8", newline="", delete=False)
+    try:
+        with temp:
+            combined.to_csv(temp, index=False)
+        os.replace(temp.name, hist_path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+    logger.info(f"HIST.txt: appended {len(combined) - len(previous)} new lots; total={len(combined)}")
+    return combined
+{% endif %}

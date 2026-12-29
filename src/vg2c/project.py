@@ -1,0 +1,37 @@
+"""Convert a native workflow or an exported SPFSQL file into a SOIMS project."""
+
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from .generator import generate
+from .source import load
+from .workflow import normalize
+from .workflow.model import identifier
+
+
+def convert_file(input_path, output_dir=None, script_name=None) -> Path:
+    source = Path(input_path).resolve(strict=True)
+    name = identifier(script_name or source.stem).upper()
+    if not name.startswith("NGICMPCS_"):
+        name = "NGICMPCS_" + name.removeprefix("ICMPCS_")
+    target = Path(output_dir).absolute() if output_dir else source.with_name(name)
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise FileExistsError(f"Output is not an empty directory: {target}")
+    tasks, names = load(source)
+    steps = normalize(tasks, names)
+    with destination(target) as project:
+        generate(project, name, steps)
+    return target
+
+
+@contextmanager
+def destination(target: Path):
+    """Publish only after generation and validation succeed."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+        project = Path(folder) / "project"
+        yield project
+        if target.exists():
+            target.rmdir()  # Only an empty destination may be replaced.
+        project.rename(target)

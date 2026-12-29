@@ -33,9 +33,18 @@ Native conversion needs the installed sqlpathfinder3.exe in SQLPATHFINDER_HOME o
 
 Both test and production modes can contact real services. Never use either mode as a dry run. Supply secrets through the environment. Configure technical alert recipients in datasyncx.yaml and site recipients in CONFIG/email_list.txt. Verify site mounts and history before enabling writes.
 
-## Generator layout
+## Translation pipeline
 
-In `src/vg2c/generator/`, `build.py` orders stages and control blocks, `expressions.py` resolves values and file references, and `handlers.py` registers utility translations. Keep each function in `ops_catalog.py` independent, with local imports and explicit inputs. The package entry point uses `inspect.getsource` to include selected functions in `ops.py.j2`. The static template `query_init.py` becomes `query/__init__.py`.
+`src/vg2c/project.py` coordinates conversion and publishes the project only after validation.
+
+1. `source/` reads exported text or asks SQLPathFinder for an export. Both paths use the same SPFSQL parser.
+2. `workflow/` groups private queries into stages, recognizes action sequences and early exits, then assigns unique module names.
+3. `generator/build.py` walks the steps in order. A per-conversion `WorkflowContext` tracks results, files and control flow. Each `queries/QueryBuilder` builds one query module using SQL rewrites and bindings from `queries/sql.py` and `queries/bindings.py`.
+4. `generator/__init__.py` renders the project, checks Python syntax and runs Ruff. The site, history, CSR and MMS templates live in `templates/partials/`.
+
+To add a utility, implement a handler in `generator/handlers/` and map its aliases in that package's `HANDLERS` dictionary. Use `context.call` for helpers from `generator/ops_catalog.py`. Keep each helper self-contained with local imports so only selected functions ship in the generated project. Add an offline conversion test for the new utility.
+
+The full `CSR_IAM_v2.txt` regression covers the raw pull, IPM screening, history deduplication, CSR, history update and MMS in that order.
 
 ## Offline verification
 

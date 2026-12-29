@@ -1,0 +1,40 @@
+{% if csr %}
+def process_csr(site, lots_df, ipm_df, recipients, cfg):
+    if cfg.get("dCSR") == "Y" and cfg.get("dATTB") == "Y":
+        lots = lots_df[{{ csr.lot|repr }}].drop_duplicates()
+        logger.info(f"AED {{ csr.method }} enabled for {len(lots)} candidates")
+        operations = ipm_df[["lot", "operation"]].drop_duplicates().set_index("lot")["operation"]
+        selected = operations.loc[lots]
+        if not selected.index.is_unique or selected.isna().any() or selected.eq("").any():
+            raise ValueError("Expected one operation per candidate lot")
+        if get_env_mode() == "production":
+            from config import MARS
+            from utils.aed_api import AEDAPIClient
+
+            facility = MARS[site].split("_", 1)[0]
+            action = AEDAPIClient(facility=facility).{{ csr.method }}
+        else:
+            from function import Function_import
+
+            fn = Function_import(facility=site)
+            action = fn.import_remote_method("utils.aed_api", "AEDAPIClient", "{{ csr.method }}")
+        for lot, operation in selected.items():
+            response = action(str(lot), str(operation), {{ csr.params|join(", ") }})
+            status = response.get("status", response.get("Status", "returned"))
+            logger.info(f"AED {{ csr.method }} lot={lot}, status={status}")
+    else:
+        logger.info("AED action disabled: dCSR and dATTB must both be Y")
+{% if csr.report %}
+    title = {{ csr.report.name|repr }}
+    intro = {{ csr.report.body|repr }}
+    report = ipm_df.rename(columns=str.lower)
+{% if csr.columns %}
+    report = report[{{ csr.columns|repr }}]
+{% endif %}
+    summary = "<br>".join(f"{escape(k)}: {escape(cfg[k])}" for k in ("dCSR", "dMWF", "dATTB", "dMST") if k in cfg)
+    content = (f"<h2>{escape(title)}</h2><p>{escape(intro)}</p>"
+               f"{report.to_html(index=False)}<p><strong>Configurations applied</strong><br>{summary}</p>")
+    send_msg(mail_title=title, mail_content=content, receiver=recipients, format_="html")
+    logger.info(f"CSR HTML report sent to {len(recipients)} recipients")
+{% endif %}
+{% endif %}

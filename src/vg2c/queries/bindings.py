@@ -1,0 +1,74 @@
+"""Bind configuration, CSV lists and dynamic pivot columns to SQL."""
+
+import re
+
+from ..workflow.model import CROSS, SWITCHES
+
+
+def expand_lists(task, sql, lists, source, imports, changes):
+    for i, item in enumerate(lists):
+        file, col, predicate = item.groups()
+        frame = source(re.sub(r"->\d+$", "", file))
+        series = (
+            f"{frame}.iloc[:, {int(col) - 1}]" if col.isdigit() else f"{frame}[{col.lower()!r}]"
+        )
+        token = f"{{values_{i}}}"
+        # SPF supplies the outer closing parenthesis for '(alias.col IN SQL_Get...)'.
+        prefix = task.body[: item.start()].rstrip()
+        closing = (
+            ")"
+            if prefix.lower().endswith("(" + predicate.lower())
+            and not task.body[item.end() :].lstrip().startswith(")")
+            else ""
+        )
+        sql = sql.replace(item[0], token + closing, 1)
+        imports.add("from query import sql_in_list")
+        changes.append(f"sql = sql.replace({token!r}, sql_in_list({series}, {predicate!r}))")
+    return sql
+
+
+def bind_variables(task, sql, params, changes, notes, stage):
+    bindings = {}
+    for var in dict.fromkeys(re.findall(r"<<<(\w+)>>>", sql)):
+        token = f"<<<{var}>>>"
+        if var.lower() == "demail":
+            params["recipients"] = None
+            expr = "';'.join(recipients)"
+        elif var.upper() == "CL_SITE":
+            params["site"] = None
+            expr = "site"
+        else:
+            params["cfg"] = None
+            switch = SWITCHES.get(var.upper())
+            expr = f"cfg[{switch or var!r}]"
+            if not switch:
+                notes.append(f"Supply {var} in CONFIG/config.txt for {stage.name}.")
+        if task.sqlite and f"'{token}'" in sql and ";" not in sql.rstrip(";"):
+            sql = sql.replace(f"'{token}'", ":" + var)
+            bindings[var] = expr
+        else:
+            changes.append(f"""sql = sql.replace({token!r}, {expr}.replace("'", "''"))""")
+    return sql, bindings
+
+
+def expand_pivots(sql, pivots, changes, inputs):
+    for marker in CROSS.finditer(sql):
+        alias = marker[1].lower()
+        if alias not in pivots:
+            raise ValueError(f"Missing crosstab definition for {alias}")
+        frame = pivots[alias]
+        token = "{columns_" + alias + "}"
+        sql = sql.replace(marker[0], token)
+        changes.extend(
+            [
+                f"columns = {frame}.columns[{frame}_index_size:]",
+                f"""projection = ', '.join('{alias}."' + """
+                """col.replace('"', '""') + '"' for col in columns)""",
+                f"sql = sql.replace({token!r}, projection or 'NULL')",
+            ]
+        )
+    for alias, frame in list(inputs.items()):
+        if re.search(r"_(a\d+|sql)_\d+$", alias):
+            sql = re.sub(re.escape("[" + alias + "]"), f"[{frame}]", sql, flags=re.I)
+            inputs[frame] = inputs.pop(alias)
+    return sql

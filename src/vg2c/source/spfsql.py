@@ -39,33 +39,40 @@ def parse(text: str) -> list[Task]:
         match = re.fullmatch(r"\s*<OPTIONS>(.*?)</OPTIONS>(.*)", block, re.I | re.S)
         if not match:
             raise ValueError(f"Expected <OPTIONS> block at query {len(tasks) + 1}")
-        opts = {
-            k.upper(): v.strip()
-            for k, v in re.findall(r"(?m)^\s*/([\w-]+)=(.*)", match[1])
-            if k.upper() not in {"UN", "PW"}
-        }
-        body = match[2].strip("\r\n")
-        args = []
-        if "UTILITIES" in opts and opts["UTILITIES"]:
-            command, *args = arguments(opts["UTILITIES"])
-            kind = PureWindowsPath(command).stem.strip("{}").upper()
-            if kind in {"ROWS-IN-FILE", "IF-THEN", "START-MACRO"}:
-                required = {"ROWS-IN-FILE": 2, "IF-THEN": 3, "START-MACRO": 1}
-                if len(args) < required[kind]:
-                    raise ValueError(f"Missing {kind} arguments in block {len(tasks) + 1}")
-        elif "REPORT" in opts:
-            kind = opts["REPORT"].upper()
-        elif opts.get("JSL") == "Y":
-            kind = "JMP"
-        elif opts.get("WRITE-FILE", "N") != "N" or "WRITE-FILE2" in opts:
-            kind = "WRITE-FILE"
-        elif body.strip():
-            if "CTROW" in opts and not (opts.get("CTHEADER") and opts.get("CTVALUE")):
-                raise ValueError(f"Incomplete crosstab in block {len(tasks) + 1}")
-            kind = "QUERY"
-        else:
-            continue
-        tasks.append(Task(opts, body, kind, args))
+        task = parse_block(match[1], match[2], len(tasks) + 1)
+        if task:
+            tasks.append(task)
     if not tasks:
         raise ValueError("No workflow steps found")
     return tasks
+
+
+REQUIRED = {"ROWS-IN-FILE": 2, "IF-THEN": 3, "START-MACRO": 1}
+
+
+def parse_block(options: str, body: str, number: int) -> Task | None:
+    opts = {
+        k.upper(): v.strip()
+        for k, v in re.findall(r"(?m)^\s*/([\w-]+)=(.*)", options)
+        if k.upper() not in {"UN", "PW"}
+    }
+    body = body.strip("\r\n")
+    args = []
+    if opts.get("UTILITIES"):
+        command, *args = arguments(opts["UTILITIES"])
+        kind = PureWindowsPath(command).stem.strip("{}").upper()
+        if len(args) < REQUIRED.get(kind, 0):
+            raise ValueError(f"Missing {kind} arguments in block {number}")
+    elif "REPORT" in opts:
+        kind = opts["REPORT"].upper()
+    elif opts.get("JSL") == "Y":
+        kind = "JMP"
+    elif opts.get("WRITE-FILE", "N") != "N" or "WRITE-FILE2" in opts:
+        kind = "WRITE-FILE"
+    elif body.strip():
+        if "CTROW" in opts and not (opts.get("CTHEADER") and opts.get("CTVALUE")):
+            raise ValueError(f"Incomplete crosstab in block {number}")
+        kind = "QUERY"
+    else:
+        return None
+    return Task(opts, body, kind, args)
