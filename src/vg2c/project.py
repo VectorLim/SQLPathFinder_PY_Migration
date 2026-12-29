@@ -7,8 +7,8 @@ from pathlib import Path
 from .emitters.planner import plan_workflow
 from .generator import generate
 from .source import load
-from .workflow import normalize
 from .workflow.model import identifier
+from .workflow.reader import normalize
 
 
 def convert_file(input_path, output_dir=None, script_name=None) -> Path:

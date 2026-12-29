@@ -17,12 +17,12 @@ import pytest
 from vg2c import convert_file
 from vg2c.cli import main
 from vg2c.emitters import files
+from vg2c.emitters.control import Conditional
 from vg2c.generator.scaffold import TEMPLATES
 from vg2c.source import load, native
 from vg2c.source.spfsql import parse
-from vg2c.workflow import normalize
-from vg2c.workflow.control import Conditional
 from vg2c.workflow.model import share
+from vg2c.workflow.reader import normalize
 
 ROOT = Path(__file__).parents[1]
 GOLD = ROOT.parent / "NGICMPCS_CWFNCO_CSR_IAM/ICMPCS_CWFNCO_CSR_IAM.txt"
@@ -303,7 +303,7 @@ def test_wait_and_archives(tmp_path, offline):
     work = next((project / "KM/output").iterdir())
     assert (work / "unpacked/note.txt").read_text() == "abc"
     with pytest.raises(TimeoutError):
-        files.wait_file(work / "missing", 0)
+        files.WaitEmitter.function(work / "missing", 0)
 
 
 def test_reports_and_attachments(tmp_path, offline):
@@ -337,7 +337,7 @@ def test_plain_templates_and_append(tmp_path, offline, monkeypatch):
     assert os.environ["offline"] == "offline-test"
     path = tmp_path / "rows.csv"
     rows = pd.DataFrame({"id": ["01", "02"]})
-    files.smart_append(path, rows, pd.DataFrame({"id": ["02", "03"]}))
+    files.AppendEmitter.function(path, rows, pd.DataFrame({"id": ["02", "03"]}))
     assert path.read_text().splitlines() == ["id", "01", "02", "03"]
 
 
@@ -541,8 +541,8 @@ name = Path("a").name.split("\\")[-1]
     project = build(tmp_path, text)
     review(project)
     assert "COPY templates/" in (project / "dockerfile").read_text()
-    assert "def copy_files" not in (project / "ops.py").read_text()
-    assert "shutil.copy2(" in (project / "main.py").read_text()
+    assert (project / "ops.py").read_text().count("def copy_files(") == 1
+    assert "ops.copy_files(" in (project / "main.py").read_text()
     app = offline.load(project)
     run = Mock()
     monkeypatch.setattr(app.subprocess, "run", run)
@@ -626,7 +626,7 @@ def test_csr_workflow_order():
     *extracts, raw, signal, mms = steps
     assert [step.name for step in extracts] == ["mars_data", "aries_data", "parmi_ipm_raw"]
     assert all(isinstance(step, Conditional) for step in (raw, signal, mms))
-    assert [step.test.name.lower() for step in (raw, signal, mms)] == [
+    assert [step.test.row_file.lower() for step in (raw, signal, mms)] == [
         "parmi_ipm_raw.csv",
         "data.csv",
         "data.csv",
@@ -634,12 +634,16 @@ def test_csr_workflow_order():
     assert [stage.name for stage in raw.body] == ["ipm_data", "lot_for_csr"]
     gate, report, update = signal.body
     assert isinstance(gate, Conditional)
-    assert gate.test.args[:3] == ["VAR(<<<DCSR>>>)", "EQS", "Y"]
+    assert (gate.test.left, gate.test.operator, gate.test.right) == ("VAR(<<<DCSR>>>)", "==", "Y")
     assert [op.kind for op in gate.body] == ["CSR"]
     assert (report.kind, update.kind) == ("CSR-REPORT", "SMARTAPPEND")
     [submission] = mms.body
     assert isinstance(submission, Conditional)
-    assert submission.test.args[:3] == ["VAR(<<<DMWF>>>)", "EQS", "Y"]
+    assert (submission.test.left, submission.test.operator, submission.test.right) == (
+        "VAR(<<<DMWF>>>)",
+        "==",
+        "Y",
+    )
     assert [op.kind for op in submission.body] == ["MMS"]
 
 
@@ -772,3 +776,58 @@ def test_registry_rejects_duplicate_aliases():
 
     with pytest.raises(ValueError, match="Duplicate emitter for SPFCOPY"):
         Registry(files.CopyEmitter(), files.CopyEmitter())
+
+
+def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
+    import inspect
+
+    project = convert_file(ROOT / "examples/copy.txt", tmp_path / "copy")
+    review(project)
+    main = (project / "main.py").read_text()
+    assert main.count("ops.copy_files(") == 3
+    assert "shutil.copy2" not in main
+    code = (project / "ops.py").read_text()
+    assert code.count("def copy_files(") == 1
+    assert "def deliver(" not in code
+    assert "CopyEmitter" not in code and "@staticmethod" not in code
+    app = offline.load(project)
+    assert files.CopyEmitter.function is files.CopyEmitter.copy_files
+    assert inspect.signature(app.ops.copy_files) == inspect.signature(files.CopyEmitter.function)
+    assert app.handle()[0]
+    work = next((tmp_path / app.script_name / "KM/output").iterdir())
+    assert (work / "renamed.txt").read_text() == "payload"
+    assert (work / "archive/input.txt").read_text() == "payload"
+    assert not (work / "staging/input.txt").exists()
+
+
+def test_operation_registration_checks_calls_and_name_collisions():
+    from vg2c.emitters.context import WorkflowContext
+    from vg2c.emitters.registry import DEFAULT
+
+    class Other:
+        @staticmethod
+        def copy_files(destination):
+            pass
+
+    ctx = WorkflowContext(DEFAULT)
+    with pytest.raises(TypeError, match="destination"):
+        ctx.call(files.CopyEmitter.function)
+    assert not ctx.plan.operations
+    ctx.call(files.CopyEmitter.function, "work", "source")
+    with pytest.raises(ValueError, match="Conflicting runtime functions named copy_files"):
+        ctx.call(Other.copy_files, "work")
+
+
+def test_conditional_uses_row_counts_on_both_sides(tmp_path, offline):
+    text = block("/ENGINE=SQLite\n/CSV=first.csv", "SELECT 1 AS n")
+    text += block("/ENGINE=SQLite\n/CSV=second.csv", "SELECT 1 AS n WHERE 0")
+    text += tool("{ROWS-IN-FILE} first.csv a") + tool("{ROWS-IN-FILE} second.csv b")
+    text += tool("{IF-THEN} a GT 0 AND b GT 0")
+    text += block("/WRITE-FILE=Y\n/CSV=unexpected.txt", "wrong")
+    text += tool("{ELSE}") + block("/WRITE-FILE=Y\n/CSV=expected.txt", "ok")
+    text += tool("{END-IF}")
+    project = build(tmp_path, text)
+    assert "if not first_df.empty and not second_df.empty:" in (project / "main.py").read_text()
+    assert offline.load(project).handle()[0]
+    work = next((project / "KM/output").iterdir())
+    assert [p.name for p in work.iterdir()] == ["expected.txt"]

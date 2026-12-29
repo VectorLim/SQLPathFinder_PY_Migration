@@ -1,28 +1,118 @@
-from ..workflow.control import Conditional, Loop
-from .base import Emitter
-from .expressions import condition
+"""Structured control nodes own their source boundaries and Python statements."""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+from ..workflow.model import key
+from .expressions import text
 
 
-class ConditionalEmitter(Emitter):
-    kinds = (Conditional,)
+class Block(ABC):
+    @abstractmethod
+    def emit(self, ctx):
+        """Write this block and its nested steps."""
 
-    def emit(self, task, ctx):
-        test = task.test
-        args = test.args
-        expression = condition(ctx, test, *args[:3])
-        if len(args) >= 7 and args[3].upper() in ("AND", "OR"):
-            expression += f" {args[3].lower()} " + condition(ctx, test, *args[4:7])
+    @abstractmethod
+    def children(self):
+        """Yield nested steps in source order."""
+
+
+@dataclass(frozen=True)
+class Comparison:
+    left: str
+    operator: str
+    right: str
+    row_file: str | None
+
+
+@dataclass
+class Conditional(Block):
+    test: Comparison
+    body: list
+    otherwise: list | None = None
+    connector: str | None = None
+    second: Comparison | None = None
+
+    operators = {
+        "GT": ">",
+        "GE": ">=",
+        "LT": "<",
+        "LE": "<=",
+        "EQ": "==",
+        "EQS": "==",
+        "==": "==",
+        "NES": "!=",
+        "NE": "!=",
+    }
+
+    @classmethod
+    def parse_test(cls, args, rows):
+        left, operator, right = args
+        op = cls.operators.get(operator.upper())
+        if not op:
+            raise ValueError(f"Unsupported IF comparison {operator}")
+        return Comparison(left, op, right, rows.get(left.lower()))
+
+    @classmethod
+    def read(cls, task, rows, read_block):
+        args = task.args
+        first = cls.parse_test(args[:3], rows)
+        connector = second = None
+        if len(args) > 3 and args[3].upper() in ("AND", "OR"):
+            if len(args) < 7:
+                raise ValueError("Missing second IF comparison")
+            connector = args[3].lower()
+            second = cls.parse_test(args[4:7], rows)
+        body, end = read_block(rows, "ELSE", "END-IF")
+        otherwise = read_block(rows, "END-IF")[0] if end == "ELSE" else None
+        return cls(first, body, otherwise, connector, second)
+
+    def children(self):
+        yield from self.body
+        yield from self.otherwise or ()
+
+    @staticmethod
+    def comparison(ctx, test):
+        left, op, right = test.left, test.operator, test.right
+        if test.row_file:
+            frame = ctx.frame(test.row_file)
+            if op == ">" and right == "0":
+                return f"not {frame}.empty"
+            return f"len({frame}) {op} {int(right)}"
+        name = left.removeprefix("VAR(").removesuffix(")")
+        value = text(name if "<<<" in name else f"<<<{name}>>>")
+        return f"{value} {op} {text(right)}"
+
+    def emit(self, ctx):
+        expression = self.comparison(ctx, self.test)
+        if self.second:
+            right = self.comparison(ctx, self.second)
+            expression = f"{expression} {self.connector} {right}"
         with ctx.block(f"if {expression}:"):
-            ctx.emit_all(task.body)
-        if task.otherwise is not None:
+            ctx.emit_all(self.body)
+        if self.otherwise is not None:
             with ctx.block("else:"):
-                ctx.emit_all(task.otherwise)
+                ctx.emit_all(self.otherwise)
 
 
-class LoopEmitter(Emitter):
-    kinds = (Loop,)
+@dataclass
+class Loop(Block):
+    source: str
+    body: list
 
-    def emit(self, task, ctx):
-        with ctx.block(f"for row in {ctx.frame(task.source)}.to_dict('records'):"):
+    site_inputs = {"configsets.csv", "configset.csv", "sites.csv", "site.csv", "macrotmp.csv"}
+
+    @classmethod
+    def read(cls, task, rows, read_block):
+        source = task.args[0]
+        body, _ = read_block(rows, "END-MACRO")
+        # SOIMS already invokes the workflow once per site.
+        return body if key(source) in cls.site_inputs else [cls(source, body)]
+
+    def children(self):
+        yield from self.body
+
+    def emit(self, ctx):
+        with ctx.block(f"for row in {ctx.frame(self.source)}.to_dict('records'):"):
             ctx.add("cfg = {**cfg, **row}")
-            ctx.emit_all(task.body)
+            ctx.emit_all(self.body)

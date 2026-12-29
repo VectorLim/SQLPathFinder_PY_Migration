@@ -1,11 +1,24 @@
 """Render a fully planned project to its staging directory."""
 
+import ast
 import inspect
+from textwrap import dedent
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from ..plan import ProjectPlan
 from .scaffold import TEMPLATES, copy_scaffold
+
+
+def declaration(function):
+    """Emit the original signature and body without the class-only decorator."""
+    source = dedent(inspect.getsource(function))
+    [node] = ast.parse(source).body
+    if not isinstance(node, ast.FunctionDef) or [ast.unparse(d) for d in node.decorator_list] != [
+        "staticmethod"
+    ]:
+        raise ValueError(f"Expected a standalone static method: {function.__qualname__}")
+    return ast.get_source_segment(source, node)
 
 
 def render_project(root, name, plan: ProjectPlan):
@@ -23,7 +36,7 @@ def render_project(root, name, plan: ProjectPlan):
         render(f"query/{query.module}.py", "query_step.py", **query.template)
     render(
         "ops.py",
-        sources=[inspect.getsource(fn) for fn in plan.operations.values()],
+        sources=[declaration(fn) for fn in plan.operations.values()],
         mail=plan.mail,
         history=plan.history,
         csr=plan.csr,

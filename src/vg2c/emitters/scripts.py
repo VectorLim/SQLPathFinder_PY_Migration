@@ -38,7 +38,7 @@ class WriteEmitter(Emitter):
                 return
         parts = [f"str({ctx.path(v)})" if i % 2 else text(v) for i, v in enumerate(chunks) if v]
         content = " + ".join(parts) or "''"
-        ctx.add(f"{ctx.path(file)}.write_text({content}, encoding='utf-8', newline='\\n')")
+        ctx.add(f"({ctx.path(file)}).write_text({content}, encoding='utf-8', newline='\\n')")
 
 
 class PythonEmitter(Emitter):

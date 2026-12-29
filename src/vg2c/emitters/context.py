@@ -1,6 +1,7 @@
 """State shared by emitters during one translation."""
 
 import fnmatch
+import inspect
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -53,9 +54,14 @@ class WorkflowContext:
     def add(self, statement):
         self.lines.append("    " * len(self.scope) + statement)
 
-    def call(self, fn, *args):
-        self.plan.operations[fn.__name__] = fn
-        return f"ops.{fn.__name__}({', '.join(args)})"
+    def call(self, fn, *args, **kwargs):
+        """Register one declaration and check each call against its real signature."""
+        inspect.signature(fn).bind(*args, **kwargs)
+        name = fn.__name__
+        if self.plan.operations.setdefault(name, fn) is not fn:
+            raise ValueError(f"Conflicting runtime functions named {name}")
+        arguments = [*args, *(f"{key}={value}" for key, value in kwargs.items())]
+        return f"ops.{name}({', '.join(arguments)})"
 
     def path(self, raw):
         var, suffix = share(raw)
@@ -71,7 +77,12 @@ class WorkflowContext:
         if ".." in PureWindowsPath(suffix).parts or suffix.startswith("/"):
             raise ValueError(f"Expected a relative workflow path: {suffix}")
         suffix = suffix.removeprefix("./").rstrip("/")
-        return base if suffix in (".", "") else f"({base} / ({text(suffix)}))"
+        if suffix in (".", ""):
+            return base
+        part = text(suffix)
+        if " + " in part:
+            part = f"({part})"
+        return f"{base} / {part}"
 
     def in_scope(self, origin):
         """A value is guaranteed only within the same branch or its descendants."""

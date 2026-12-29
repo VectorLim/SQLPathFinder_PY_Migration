@@ -16,6 +16,8 @@ class Registry:
                 self.handlers[kind] = emitter
 
     def emit(self, step, ctx):
+        if isinstance(step, control.Block):
+            return step.emit(ctx)
         kind = step.kind if isinstance(step, (Task, Action)) else type(step)
         if kind in self.handlers:
             self.handlers[kind].emit(step, ctx)
@@ -27,8 +29,6 @@ class Registry:
 
 DEFAULT = Registry(
     query.QueryEmitter(),
-    control.ConditionalEmitter(),
-    control.LoopEmitter(),
     actions.CsrEmitter(),
     actions.CsrReportEmitter(),
     actions.MmsEmitter(),

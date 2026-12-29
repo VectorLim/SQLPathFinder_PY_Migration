@@ -23,19 +23,3 @@ def text(value):
         elif part:
             parts.append(repr(part))
     return " + ".join(parts) or "''"
-
-
-COMPARISONS = dict(GT=">", GE=">=", LT="<", LE="<=", EQ="==", EQS="==", NES="!=", NE="!=")
-
-
-def condition(ctx, task, left, op, right):
-    if op != "==":
-        if op.upper() not in COMPARISONS:
-            raise ValueError(f"Unsupported IF comparison {op}")
-        op = COMPARISONS[op.upper()]
-    if task.name and left == task.args[0]:
-        df = ctx.frame(task.name)
-        return f"not {df}.empty" if (op, right) == (">", "0") else f"len({df}) {op} {int(right)}"
-    name = left.removeprefix("VAR(").removesuffix(")")
-    expr = text(name if "<<<" in name else f"<<<{name}>>>")
-    return f"{expr} {op} {text(right)}"

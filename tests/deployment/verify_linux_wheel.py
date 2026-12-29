@@ -13,7 +13,7 @@ def verify(python, wheel):
         assert "vg2c/templates/.github/agents/convert-to-ngicmpcs-reviewer.md" in archive.namelist()
         for member in (
             "emitters/files.py",
-            "workflow/control.py",
+            "emitters/control.py",
             "generator/renderer.py",
             "templates/partials/report.py.j2",
         ):
