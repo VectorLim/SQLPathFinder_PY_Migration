@@ -2,9 +2,7 @@ import pandas as pd
 import pylog
 from datasyncx import MarsReader
 
-from query import creds
-
-logger = pylog.icmpcslog()
+from query import creds, log_query
 
 SQL = """
 SELECT * FROM (
@@ -60,13 +58,10 @@ WHERE
 """
 
 
-def execute_mars_data(site) -> pd.DataFrame:
-    logger.info("Step 01 [mars_data]: starting...")
-    sql = SQL
-    df = MarsReader(**creds()).read(site=site, query=sql)
-    logger.info(f"Step 01 [mars_data]: MARS returned ({len(df)} rows)")
-    if df.empty:
-        return df
-    df.columns = df.columns.str.lower()
-    logger.info(f"Step 01 [mars_data]: completed ({len(df)} rows)")
+@log_query("Step 01 [mars_data]")
+def query_mars_data(site) -> pd.DataFrame:
+    df = MarsReader(**creds()).read(site=site, query=SQL)
+    pylog.icmpcslog().info(f"Step 01 [mars_data]: MARS returned ({len(df)} rows)")
+    if not df.empty:
+        df.columns = df.columns.str.lower()
     return df

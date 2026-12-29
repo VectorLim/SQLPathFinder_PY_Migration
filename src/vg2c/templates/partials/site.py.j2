@@ -5,18 +5,17 @@ def get_site() -> str:
     return site
 
 
-def get_base_path() -> Path:
-    if get_env_mode() == "production":
+def get_base_path(site: str, env_mode: str) -> Path:
+    if env_mode == "production":
         return Path(ICMPCS_MOUNT)
-    site = get_site()
     paths = ops.load_site_var("ICMPCS_PATH")
     if site not in paths:
         raise RuntimeError(f"No ICMPCS_PATH entry for site {site}")
     return Path(paths[site]["host"])
 
 
-def _create_structure(root: Path) -> Path:
-    site_dir = root / script_name / get_site()
+def setup_folders(site: str, env_mode: str) -> Path:
+    site_dir = get_base_path(site, env_mode) / script_name / site
     for filename in ("CONFIG/email_list.txt", "HIST/HIST.txt"):
         path = site_dir / filename
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,12 +24,7 @@ def _create_structure(root: Path) -> Path:
     return site_dir
 
 
-def setup_folders() -> Path:
-    return _create_structure(get_base_path())
-
-
-def get_site_tz() -> timezone:
-    site = get_site()
+def get_site_tz(site: str) -> timezone:
     offsets = ops.load_site_var("TZONE")
     if site not in offsets:
         raise RuntimeError(f"No TZONE entry for site {site}")
@@ -48,17 +42,14 @@ def read_config_values(site_dir: Path) -> dict[str, str]:
     with path.open(newline="", encoding="utf-8-sig") as stream:
         cfg = {r["Parameter"].strip(): r["Value"].strip()
                for r in csv.DictReader(stream) if r.get("Parameter")}
-    for name in ("dCSR", "dMWF", "dATTB"):
+    for name in ACTION_SWITCHES:
         cfg[name] = cfg.get(name, "N").upper()
     return cfg
 
 
 def append_run_log(
-    site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
+    site: str, site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
 ) -> None:
-    switches = [config.get(name, "") for name in ("dCSR", "dMWF", "dATTB")]
+    switches = [config.get(name, "") for name in ACTION_SWITCHES]
     with (site_dir / "VF_CE.txt").open("a", newline="", encoding="utf-8") as stream:
-        csv.writer(stream).writerow([start_time, end_time, get_site(), *switches])
-
-
-@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")
+        csv.writer(stream).writerow([start_time, end_time, site, *switches])

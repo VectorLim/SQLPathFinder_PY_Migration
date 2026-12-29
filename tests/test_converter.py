@@ -52,11 +52,11 @@ def review(project):
     assert (project / "query/__init__.py").read_text() == (TEMPLATES / "query_init.py").read_text()
     for number, path in enumerate(sorted((project / "query").glob("q*.py")), 1):
         assert path.name.startswith(f"q{number:02}_")
-        function = "execute_" + path.stem.split("_", 1)[1]
+        function = "query_" + path.stem.split("_", 1)[1]
         assert f"def {function}(" in path.read_text()
         assert f"{function}(" in (project / "main.py").read_text()
         body = path.read_text()
-        assert f"Step {number:02} [" in body and "starting..." in body and "completed (" in body
+        assert f'@log_query("Step {number:02} [' in body
         assert 'split(",")' not in body
     assert "ng-icm-pcs-main-config:1.5" in docker
     assert "ENV DATASYNCX_ORACLE_POOL_DISABLED=1" in docker
@@ -250,6 +250,7 @@ def test_vf_entry_point(tmp_path, offline, monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "SOIMS_HANDLER_INVOKED"
     site_dir = host / app.script_name / "KM"
     assert run.call_args.args == ("job", "ctx", "headers", "payload")
+    assert run.call_args.kwargs["site"] == "KM"
     assert run.call_args.kwargs["site_dir"] == site_dir
     assert run.call_args.kwargs["cfg"] == {"dCSR": "N", "dMWF": "N", "dATTB": "N"}
     assert [c.args for c in remote.call_args_list] == [
@@ -345,6 +346,7 @@ def test_real_workflow_offline(tmp_path, offline):
     aries.read.return_value = pd.DataFrame()
     assert app.handle() == (True, "No raw records", "")
     aries.read.assert_not_called()
+    offline.logger.info.assert_any_call("Step 02 [aries_data]: completed (0 rows)")
     site = tmp_path / app.script_name / "KM"
     config = site / "CONFIG/config.txt"
     config.write_text("Parameter,Value\ndCSR,Y\ndMWF,Y\ndATTB,N\ndCCB,X\ndHNote,T\ndHCat,A\n")
@@ -441,7 +443,7 @@ def test_aed_gating_and_positional_test_calls(tmp_path, offline, monkeypatch):
             "patch_lift_roi_max": [2030, 2040],
         }
     )
-    ipm = app.execute_ipm_data(raw)
+    ipm = app.query_ipm_data(raw)
     cfg = {"dATTB": "Y", "dCSR": "N", "dCCB": "ref"}
     ops.process_csr("KM", lots, ipm, [], cfg)
     ops.process_mms("KM", ipm, [], cfg)
@@ -655,7 +657,20 @@ def test_three_embedded_queries(tmp_path, monkeypatch, offline):
         "q03_count_lots",
     ]
     app = offline.load(project)
-    count = Mock(wraps=app.execute_count_lots)
-    monkeypatch.setattr(app, "execute_count_lots", count)
+    count = Mock(wraps=app.query_count_lots)
+    monkeypatch.setattr(app, "query_count_lots", count)
     assert app.handle()[0]
     assert count.call_args.args[0]["lot"].tolist() == [1]
+
+
+def test_query_prefix_and_collisions(tmp_path):
+    text = "".join(
+        block(f"/ENGINE=SQLite\n/CSV={name}.csv", "SELECT 1")
+        for name in ("Query_Lots", "Lots", "Query_1")
+    )
+    project = build(tmp_path, text)
+    review(project)
+    main = (project / "main.py").read_text()
+    assert "query_query_" not in main
+    assert "query_lots()" in main and "query_lots_2()" in main
+    assert "query_step_1()" in main

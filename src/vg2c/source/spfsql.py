@@ -18,6 +18,18 @@ class Task:
         return self.options.get("CSV", "")
 
     @property
+    def node(self):
+        return self.options.get("NODE", "").split(".")[-1].strip("<>")
+
+    @property
+    def mongo(self):
+        return self.options.get("OLEDB", "").upper() == "MONGO"
+
+    @property
+    def engine(self):
+        return "SQLite" if self.sqlite else self.node or "Oracle"
+
+    @property
     def sqlite(self):
         return "sqlite" in (self.options.get("ENGINE", "") + self.options.get("OLEDB", "")).lower()
 

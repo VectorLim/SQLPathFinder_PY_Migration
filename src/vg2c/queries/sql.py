@@ -154,11 +154,11 @@ def simplify_layers(sql):
     return sql
 
 
-def remote(task, sql, imports, notes):
-    node = task.options.get("NODE", "").strip("<>").split(".")[-1].upper()
-    if task.options.get("OLEDB", "").upper() == "MONGO":
+def remote(task, sql, imports, notes, changes):
+    node = task.node.upper()
+    if task.mongo:
         notes.append("Mongo extraction needs a reviewed reader and site mapping before use.")
-        return sql, "_read_mongo(sql)"
+        return sql, "_read_mongo({sql})"
     if node in ("MARS", "EIMS", "RIMS"):
         reader = "MarsReader"
     elif node == "ARIES":
@@ -173,5 +173,6 @@ def remote(task, sql, imports, notes):
         else:
             imports.add("from ops import load_site_var")
             sql = re.sub(schema, "{schema}.", sql, flags=re.I)
+            changes.append(f"sql = sql.replace('{{schema}}', load_site_var({node!r})[site])")
     arg = f"database={node!r}, " if reader == "OracleReader" else ""
-    return _oracle(sql), f"{reader}({arg}**creds()).read(site=site, query=sql)"
+    return _oracle(sql), f"{reader}({arg}**creds()).read(site=site, query={{sql}})"

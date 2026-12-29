@@ -1,9 +1,6 @@
 import pandas as pd
-import pylog
 
-from query import run_sqlite
-
-logger = pylog.icmpcslog()
+from query import log_query, run_sqlite
 
 SETUP = """
 DROP TABLE IF EXISTS T_L0_Init;
@@ -76,8 +73,7 @@ WHERE
 """
 
 
-def execute_ipm_data(parmi_ipm_raw) -> pd.DataFrame:
-    logger.info("Step 04 [ipm_data]: starting...")
+@log_query("Step 04 [ipm_data]")
+def query_ipm_data(parmi_ipm_raw) -> pd.DataFrame:
     df = run_sqlite(SQL, setup=SETUP, parmi_ipm_raw=parmi_ipm_raw)
-    logger.info(f"Step 04 [ipm_data]: completed ({len(df)} rows)")
     return df

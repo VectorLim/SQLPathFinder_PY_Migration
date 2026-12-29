@@ -4,12 +4,12 @@ import keyword
 import re
 from pathlib import PureWindowsPath
 
-from ..workflow.model import CROSS, CSV_LIST, identifier, key, merge_keys, tables
+from ..workflow.model import CSV_LIST, identifier, key, merge_keys, tables
 from .bindings import bind_variables, expand_lists, expand_pivots
 from .sql import compact, remote, simplify_layers, split_sql
 
 
-def _pivot(task, df, lines):
+def _pivot(task):
     opts = task.options
     header, value = opts["CTHEADER"].lower(), opts["CTVALUE"].lower()
     agg = re.search(
@@ -19,18 +19,20 @@ def _pivot(task, df, lines):
     # SQL already computes COUNT and AVG. Do not count the aggregated rows again.
     if func in ("avg", "count"):
         func = "first"
-    lines.append(f"{df} = pivot({df}, {header!r}, {value!r}, agg={func!r})")
+    return f"pivot(df, {header!r}, {value!r}, agg={func!r})"
 
 
 class QueryBuilder:
     """Track inputs and emitted statements for one numbered query module."""
 
     def __init__(self, stage, context, number):
-        self.stage, self.notes = stage, context.notes
+        self.task, self.name = stage.query, stage.name
+        self.notes = context.notes
         self.module = f"q{number:02}_{stage.name}"
         self.step = f"Step {number:02} [{stage.name}]"
         self.imports, self.constants, self.params, self.lines = set(), {}, {}, []
-        self.function = f"execute_{stage.name}"
+        self.function = f"query_{stage.name}"
+        self.result = "df"
         self.frames = {}
         self.available = context.frames
         self.pivots = context.pivots
@@ -53,11 +55,11 @@ class QueryBuilder:
         return self.frames[filename]
 
     def build(self):
-        task = self.stage.query
+        task = self.task
         sql = task.body.strip()
         inputs = {alias.lower(): self.source(file) for file, alias in tables(task)}
         lists = list(CSV_LIST.finditer(sql))
-        if not self.try_dataframe(sql, "df", inputs, merge_keys(task), lists):
+        if not self.try_dataframe(sql, inputs, merge_keys(task), lists):
             self.emit_sql(task, inputs, sql, lists)
         return self
 
@@ -65,14 +67,15 @@ class QueryBuilder:
         return dict(
             step=self.step,
             function=self.function,
+            result=self.result,
             imports=sorted(self.imports),
             constants=self.constants,
             params=self.params,
             body="\n".join(self.lines),
-            mongo=self.stage.query.options.get("OLEDB", "").upper() == "MONGO",
+            mongo=self.task.mongo,
         )
 
-    def try_dataframe(self, sql, df, inputs, joined, lists):
+    def try_dataframe(self, sql, inputs, joined, lists):
         if joined and joined[0] in inputs and joined[1] in inputs:
             left, right, (lk, rk) = joined
             self.lines.extend(
@@ -82,11 +85,11 @@ class QueryBuilder:
                 ]
             )
             self.lines.append(
-                f"{df} = pd.merge({inputs[left]}, {inputs[right]}, left_on={list(lk)!r}, "
+                f"df = pd.merge({inputs[left]}, {inputs[right]}, left_on={list(lk)!r}, "
                 f"right_on={list(rk)!r}, how='left')"
             )
             if re.search(r"\bDISTINCT\b", sql, re.I):
-                self.lines.append(f"{df} = {df}.drop_duplicates()")
+                self.result = "df.drop_duplicates()"
         elif (
             len(lists) == 1
             and key(lists[0][1]) in ("hist.csv", "hist.txt")
@@ -107,42 +110,27 @@ class QueryBuilder:
             self.lines.extend(
                 [
                     "hist_lots = history.iloc[:, 0] if not history.empty else []",
-                    f"{df} = {frame}.loc[~{frame}[{col!r}].isin(hist_lots), "
+                    f"df = {frame}.loc[~{frame}[{col!r}].isin(hist_lots), "
                     f"[{col!r}]].rename(columns={{{col!r}: {alias!r}}})",
                 ]
             )
             if m[1]:
-                self.lines.append(f"{df} = {df}.drop_duplicates()")
+                self.result = "df.drop_duplicates()"
         else:
             return False
         return True
 
     def emit_sql(self, task, inputs, sql, lists):
-        df = "df"
         changes = []
-        sql = expand_lists(task, sql, lists, self.source, self.imports, changes)
+        sql = expand_lists(sql, lists, self, changes)
         if not task.sqlite:
-            for match in lists:
-                file = re.sub(r"->\d+$", "", match[1])
-                if key(file) in self.available:
-                    self.lines.extend(
-                        [f"if {self.source(file)}.empty:", "    return pd.DataFrame()"]
-                    )
             self.params["site"] = None
-            sql, read = remote(task, sql, self.imports, self.notes)
-            if "{schema}" in sql:
-                node = task.options["NODE"].strip("<>").split(".")[-1].upper()
-                changes.append(f"sql = sql.replace('{{schema}}', load_site_var({node!r})[site])")
+            sql, read = remote(task, sql, self.imports, self.notes, changes)
         else:
             self.imports.add("from query import run_sqlite")
             sql = simplify_layers(sql)
-            pivots = {
-                m[1].lower(): self.source(self.pivots[m[1].lower()])
-                for m in CROSS.finditer(sql)
-                if m[1].lower() in self.pivots
-            }
-            sql = expand_pivots(sql, pivots, changes, inputs)
-        sql, bindings = bind_variables(task, sql, self.params, changes, self.notes, self.stage)
+            sql = expand_pivots(sql, self.pivots, self.source, changes, inputs)
+        sql, bindings = bind_variables(sql, self, changes)
         setup, final = split_sql(sql) if task.sqlite else ("", sql)
         dynamic_setup = bool(setup and changes)
         if dynamic_setup:
@@ -152,10 +140,11 @@ class QueryBuilder:
         if setup:
             self.constants["SETUP"] = compact(setup)
         self.constants["SQL"] = compact(final)
-        if changes or not task.sqlite:
+        statement = "sql" if changes else "SQL"
+        if changes:
             self.lines.extend(["sql = SQL", *changes])
         if task.sqlite:
-            args = ["sql" if changes else "SQL"]
+            args = [statement]
             if setup:
                 args.append("setup=SETUP")
             elif dynamic_setup:
@@ -168,17 +157,18 @@ class QueryBuilder:
                 args.extend(f"{k}={v}" for k, v in inputs.items())
             else:
                 args.append("**{" + ", ".join(f"{k!r}: {v}" for k, v in inputs.items()) + "}")
-            self.lines.append(f"{df} = run_sqlite({', '.join(args)})")
+            self.lines.append(f"df = run_sqlite({', '.join(args)})")
         else:
-            self.remote_result(task, df, read)
+            self.remote_result(task, read.format(sql=statement))
         if task.options.get("CTROW"):
             self.imports.add("from query import pivot")
-            _pivot(task, df, self.lines)
+            self.result = _pivot(task)
 
-    def remote_result(self, task, df, read):
-        self.lines.append(f"{df} = {read}")
-        node = task.options.get("NODE", "Oracle").strip("<>").split(".")[-1]
-        self.lines.append(f'logger.info(f"{self.step}: {node} returned ({{len({df})}} rows)")')
-        self.lines.extend(["if df.empty:", "    return df"])
+    def remote_result(self, task, read):
+        self.lines.append(f"df = {read}")
+        self.imports.add("import pylog")
+        self.lines.append(
+            f'pylog.icmpcslog().info(f"{self.step}: {task.engine} returned ({{len(df)}} rows)")'
+        )
         if not task.options.get("CTROW"):
-            self.lines.append("df.columns = df.columns.str.lower()")
+            self.lines.extend(["if not df.empty:", "    df.columns = df.columns.str.lower()"])

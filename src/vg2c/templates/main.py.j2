@@ -8,13 +8,13 @@ from dotenv import load_dotenv
 
 import ops
 import pylog
-from ops import get_env_mode
 {% for line in imports %}{{ line }}
 {% endfor %}
 load_dotenv()
 logger = pylog.icmpcslog()
 script_name = {{ name|repr }}
 # Only the ICMPCS mount is active. MAOATM mirroring is disabled.
+ACTION_SWITCHES = ("dCSR", "dMWF", "dATTB")
 ICMPCS_MOUNT = "/mnt"
 CONFIG_TXT_DEFAULT = """Parameter,Value,Remarks
 dCSR,N,Submit CSR signals
@@ -23,33 +23,33 @@ dATTB,N,Enable AED actions
 """
 
 
-{% include "partials/site.py.j2" -%}
+{% include "partials/site.py.j2" %}
+@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")
 def handle(
     job_id: str | None = None, context: str | None = None,
     header: str | None = None, body: str | None = None,
 ) -> tuple[bool, str, str]:
     print("SOIMS_HANDLER_INVOKED", flush=True)
     site = get_site()
-    env_mode = get_env_mode()
-    pylog.site_tz = get_site_tz()
-    site_dir = setup_folders()
+    env_mode = ops.get_env_mode()
+    pylog.site_tz = get_site_tz(site)
+    site_dir = setup_folders(site, env_mode)
     start_time = datetime.now(pylog.site_tz)
     config = {}
     try:
         config = read_config_values(site_dir)
-        switches = {k: config[k] for k in ("dCSR", "dMWF", "dATTB")}
+        switches = {k: config[k] for k in ACTION_SWITCHES}
         logger.info(
             f"Starting {script_name} for site={site}, ENV_MODE={env_mode}, switches={switches}"
         )
-        return _handle(job_id, context, header, body, site_dir=site_dir, cfg=config)
+        return _handle(job_id, context, header, body, site=site, site_dir=site_dir, cfg=config)
     finally:
-        append_run_log(site_dir, start_time, datetime.now(pylog.site_tz), config)
+        append_run_log(site, site_dir, start_time, datetime.now(pylog.site_tz), config)
 
 
 def _handle(
-    job_id, context, header, body, *, site_dir: Path, cfg: dict[str, str]
+    job_id, context, header, body, *, site: str, site_dir: Path, cfg: dict[str, str]
 ) -> tuple[bool, str, str]:
-    site = get_site()
 {% if mail %}    recipients = ops.load_recipients(site_dir)
 {% endif %}
 {% if files %}

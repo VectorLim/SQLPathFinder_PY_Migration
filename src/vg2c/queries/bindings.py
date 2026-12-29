@@ -2,48 +2,54 @@
 
 import re
 
-from ..workflow.model import CROSS, SWITCHES
+from ..workflow.model import CROSS, SWITCHES, key
 
 
-def expand_lists(task, sql, lists, source, imports, changes):
+def expand_lists(sql, lists, query, changes):
+    original = sql
+    guarded = set()
     for i, item in enumerate(lists):
         file, col, predicate = item.groups()
-        frame = source(re.sub(r"->\d+$", "", file))
+        file = re.sub(r"->\d+$", "", file)
+        frame = query.source(file)
+        if not query.task.sqlite and key(file) in query.available and frame not in guarded:
+            query.lines.extend([f"if {frame}.empty:", "    return pd.DataFrame()"])
+            guarded.add(frame)
         series = (
             f"{frame}.iloc[:, {int(col) - 1}]" if col.isdigit() else f"{frame}[{col.lower()!r}]"
         )
         token = f"{{values_{i}}}"
         # SPF supplies the outer closing parenthesis for '(alias.col IN SQL_Get...)'.
-        prefix = task.body[: item.start()].rstrip()
+        prefix = original[: item.start()].rstrip()
         closing = (
             ")"
             if prefix.lower().endswith("(" + predicate.lower())
-            and not task.body[item.end() :].lstrip().startswith(")")
+            and not original[item.end() :].lstrip().startswith(")")
             else ""
         )
         sql = sql.replace(item[0], token + closing, 1)
-        imports.add("from query import sql_in_list")
+        query.imports.add("from query import sql_in_list")
         changes.append(f"sql = sql.replace({token!r}, sql_in_list({series}, {predicate!r}))")
     return sql
 
 
-def bind_variables(task, sql, params, changes, notes, stage):
+def bind_variables(sql, query, changes):
     bindings = {}
     for var in dict.fromkeys(re.findall(r"<<<(\w+)>>>", sql)):
         token = f"<<<{var}>>>"
         if var.lower() == "demail":
-            params["recipients"] = None
+            query.params["recipients"] = None
             expr = "';'.join(recipients)"
         elif var.upper() == "CL_SITE":
-            params["site"] = None
+            query.params["site"] = None
             expr = "site"
         else:
-            params["cfg"] = None
+            query.params["cfg"] = None
             switch = SWITCHES.get(var.upper())
             expr = f"cfg[{switch or var!r}]"
             if not switch:
-                notes.append(f"Supply {var} in CONFIG/config.txt for {stage.name}.")
-        if task.sqlite and f"'{token}'" in sql and ";" not in sql.rstrip(";"):
+                query.notes.append(f"Supply {var} in CONFIG/config.txt for {query.name}.")
+        if query.task.sqlite and f"'{token}'" in sql and ";" not in sql.rstrip(";"):
             sql = sql.replace(f"'{token}'", ":" + var)
             bindings[var] = expr
         else:
@@ -51,12 +57,12 @@ def bind_variables(task, sql, params, changes, notes, stage):
     return sql, bindings
 
 
-def expand_pivots(sql, pivots, changes, inputs):
+def expand_pivots(sql, pivots, source, changes, inputs):
     for marker in CROSS.finditer(sql):
         alias = marker[1].lower()
         if alias not in pivots:
             raise ValueError(f"Missing crosstab definition for {alias}")
-        frame = pivots[alias]
+        frame = source(pivots[alias])
         token = "{columns_" + alias + "}"
         sql = sql.replace(marker[0], token)
         changes.extend(

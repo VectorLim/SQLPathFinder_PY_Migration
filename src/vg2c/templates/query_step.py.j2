@@ -1,8 +1,7 @@
 import pandas as pd
-import pylog
+from query import log_query
 {% for line in imports %}{{ line }}
 {% endfor %}
-logger = pylog.icmpcslog()
 {% for key, sql in constants.items() %}
 {{ key }} = """
 {{ sql }}
@@ -14,8 +13,7 @@ def _read_mongo(sql):
     raise NotImplementedError("Port the Mongo extraction before running")
 {% endif %}
 
+@log_query({{ step|repr }})
 def {{ function }}({{ params|join(", ") }}) -> pd.DataFrame:
-    logger.info("{{ step }}: starting...")
 {{ body|indent(4, true) }}
-    logger.info(f"{{ step }}: completed ({len(df)} rows)")
-    return df
+    return {{ result }}

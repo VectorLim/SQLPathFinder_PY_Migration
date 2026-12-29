@@ -4,8 +4,28 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from functools import wraps
 
 import pandas as pd
+
+
+def log_query(step):
+    """Log the returned frame even when a query skips an empty input."""
+    import pylog
+
+    logger = pylog.icmpcslog()
+
+    def decorate(query):
+        @wraps(query)
+        def run(*args, **kwargs):
+            logger.info(f"{step}: starting...")
+            result = query(*args, **kwargs)
+            logger.info(f"{step}: completed ({len(result)} rows)")
+            return result
+
+        return run
+
+    return decorate
 
 
 def creds():

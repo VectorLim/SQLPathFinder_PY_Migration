@@ -20,7 +20,7 @@ def name_stages(steps, names):
         stem = PureWindowsPath(filename).stem
         label = names.get(filename)
         if not label and filename.endswith(".tab") and re.search(r"_(a\d+|sql)_\d+$", stem):
-            node = stage.query.options.get("NODE", "").strip("<>").split(".")[-1]
+            node = stage.query.node
             if node and not stage.query.sqlite:
                 label = f"{node}_data"
             else:
@@ -33,6 +33,8 @@ def name_stages(steps, names):
             )
         label = label or stem or stage.query.options.get("PROMPT-TEXT", f"query_{n}")
         base = identifier(re.sub(r"<<<.*?>>>|\{TS\}", "", label, flags=re.I))
+        if base.startswith("query_"):
+            base = identifier(base.removeprefix("query_"))
         stage.name = base
         suffix = 1
         while stage.name in used:

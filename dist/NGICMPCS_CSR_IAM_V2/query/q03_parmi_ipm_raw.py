@@ -1,11 +1,10 @@
 import pandas as pd
-import pylog
 
-logger = pylog.icmpcslog()
+from query import log_query
 
 
-def execute_parmi_ipm_raw(mars_data, aries_data) -> pd.DataFrame:
-    logger.info("Step 03 [parmi_ipm_raw]: starting...")
+@log_query("Step 03 [parmi_ipm_raw]")
+def query_parmi_ipm_raw(mars_data, aries_data) -> pd.DataFrame:
     if mars_data.empty or aries_data.empty:
         return mars_data.drop_duplicates()
     df = pd.merge(
@@ -15,6 +14,4 @@ def execute_parmi_ipm_raw(mars_data, aries_data) -> pd.DataFrame:
         right_on=["lot", "operation"],
         how="left",
     )
-    df = df.drop_duplicates()
-    logger.info(f"Step 03 [parmi_ipm_raw]: completed ({len(df)} rows)")
-    return df
+    return df.drop_duplicates()

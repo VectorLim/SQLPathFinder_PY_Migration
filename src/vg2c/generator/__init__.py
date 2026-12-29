@@ -64,7 +64,7 @@ def generate(root, name, tasks):
     )
     render("requirements.txt", html="html_report" in flow.operations)
     render("dockerfile", legacy=flow.stubs, assets=flow.assets)
-    stages = [(q.module, q.function, _label(q.stage)) for q in flow.stages]
+    stages = [(q.module, q.function, q.task.engine) for q in flow.stages]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(flow.notes)))
     validate(root)
 
@@ -80,11 +80,6 @@ def validate(root):
         [*ruff, "check", *flags, "--select", "I,UP034", "--fix", *targets], cwd=root, check=True
     )
     subprocess.run([*ruff, "format", *flags, "."], cwd=root, check=True)
-
-
-def _label(stage):
-    q = stage.query
-    return "SQLite" if q.sqlite else q.options.get("NODE", "Oracle").split(".")[-1].strip("<>")
 
 
 def copy_scaffold(root):

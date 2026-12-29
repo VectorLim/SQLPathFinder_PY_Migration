@@ -7,17 +7,17 @@ import ops
 import pylog
 from datasyncx import email_on_exception
 from dotenv import load_dotenv
-from ops import get_env_mode
-from query.q01_mars_data import execute_mars_data
-from query.q02_aries_data import execute_aries_data
-from query.q03_parmi_ipm_raw import execute_parmi_ipm_raw
-from query.q04_ipm_data import execute_ipm_data
-from query.q05_lot_for_csr import execute_lot_for_csr
+from query.q01_mars_data import query_mars_data
+from query.q02_aries_data import query_aries_data
+from query.q03_parmi_ipm_raw import query_parmi_ipm_raw
+from query.q04_ipm_data import query_ipm_data
+from query.q05_lot_for_csr import query_lot_for_csr
 
 load_dotenv()
 logger = pylog.icmpcslog()
 script_name = "NGICMPCS_CSR_IAM_V2"
 # Only the ICMPCS mount is active. MAOATM mirroring is disabled.
+ACTION_SWITCHES = ("dCSR", "dMWF", "dATTB")
 ICMPCS_MOUNT = "/mnt"
 CONFIG_TXT_DEFAULT = """Parameter,Value,Remarks
 dCSR,N,Submit CSR signals
@@ -33,18 +33,17 @@ def get_site() -> str:
     return site
 
 
-def get_base_path() -> Path:
-    if get_env_mode() == "production":
+def get_base_path(site: str, env_mode: str) -> Path:
+    if env_mode == "production":
         return Path(ICMPCS_MOUNT)
-    site = get_site()
     paths = ops.load_site_var("ICMPCS_PATH")
     if site not in paths:
         raise RuntimeError(f"No ICMPCS_PATH entry for site {site}")
     return Path(paths[site]["host"])
 
 
-def _create_structure(root: Path) -> Path:
-    site_dir = root / script_name / get_site()
+def setup_folders(site: str, env_mode: str) -> Path:
+    site_dir = get_base_path(site, env_mode) / script_name / site
     for filename in ("CONFIG/email_list.txt", "HIST/HIST.txt"):
         path = site_dir / filename
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,12 +52,7 @@ def _create_structure(root: Path) -> Path:
     return site_dir
 
 
-def setup_folders() -> Path:
-    return _create_structure(get_base_path())
-
-
-def get_site_tz() -> timezone:
-    site = get_site()
+def get_site_tz(site: str) -> timezone:
     offsets = ops.load_site_var("TZONE")
     if site not in offsets:
         raise RuntimeError(f"No TZONE entry for site {site}")
@@ -79,17 +73,17 @@ def read_config_values(site_dir: Path) -> dict[str, str]:
             for r in csv.DictReader(stream)
             if r.get("Parameter")
         }
-    for name in ("dCSR", "dMWF", "dATTB"):
+    for name in ACTION_SWITCHES:
         cfg[name] = cfg.get(name, "N").upper()
     return cfg
 
 
 def append_run_log(
-    site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
+    site: str, site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
 ) -> None:
-    switches = [config.get(name, "") for name in ("dCSR", "dMWF", "dATTB")]
+    switches = [config.get(name, "") for name in ACTION_SWITCHES]
     with (site_dir / "VF_CE.txt").open("a", newline="", encoding="utf-8") as stream:
-        csv.writer(stream).writerow([start_time, end_time, get_site(), *switches])
+        csv.writer(stream).writerow([start_time, end_time, site, *switches])
 
 
 @email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")
@@ -101,39 +95,38 @@ def handle(
 ) -> tuple[bool, str, str]:
     print("SOIMS_HANDLER_INVOKED", flush=True)
     site = get_site()
-    env_mode = get_env_mode()
-    pylog.site_tz = get_site_tz()
-    site_dir = setup_folders()
+    env_mode = ops.get_env_mode()
+    pylog.site_tz = get_site_tz(site)
+    site_dir = setup_folders(site, env_mode)
     start_time = datetime.now(pylog.site_tz)
     config = {}
     try:
         config = read_config_values(site_dir)
-        switches = {k: config[k] for k in ("dCSR", "dMWF", "dATTB")}
+        switches = {k: config[k] for k in ACTION_SWITCHES}
         logger.info(
             f"Starting {script_name} for site={site}, ENV_MODE={env_mode}, switches={switches}"
         )
-        return _handle(job_id, context, header, body, site_dir=site_dir, cfg=config)
+        return _handle(job_id, context, header, body, site=site, site_dir=site_dir, cfg=config)
     finally:
-        append_run_log(site_dir, start_time, datetime.now(pylog.site_tz), config)
+        append_run_log(site, site_dir, start_time, datetime.now(pylog.site_tz), config)
 
 
 def _handle(
-    job_id, context, header, body, *, site_dir: Path, cfg: dict[str, str]
+    job_id, context, header, body, *, site: str, site_dir: Path, cfg: dict[str, str]
 ) -> tuple[bool, str, str]:
-    site = get_site()
     recipients = ops.load_recipients(site_dir)
 
     hist_path = site_dir / "HIST/HIST.txt"
     history_df = ops.read_history(hist_path)
 
-    mars_data_df = execute_mars_data(site)
-    aries_data_df = execute_aries_data(mars_data_df, site)
-    parmi_ipm_raw_df = execute_parmi_ipm_raw(mars_data_df, aries_data_df)
+    mars_data_df = query_mars_data(site)
+    aries_data_df = query_aries_data(mars_data_df, site)
+    parmi_ipm_raw_df = query_parmi_ipm_raw(mars_data_df, aries_data_df)
     if parmi_ipm_raw_df.empty:
         logger.info("No raw records returned; finishing early")
         return True, "No raw records", ""
-    ipm_data_df = execute_ipm_data(parmi_ipm_raw_df)
-    lot_for_csr_df = execute_lot_for_csr(ipm_data_df, history_df)
+    ipm_data_df = query_ipm_data(parmi_ipm_raw_df)
+    lot_for_csr_df = query_lot_for_csr(ipm_data_df, history_df)
     if lot_for_csr_df.empty:
         logger.info("No new candidate lots after history deduplication")
         return True, "No new candidate lots", ""

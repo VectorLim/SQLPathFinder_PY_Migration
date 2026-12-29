@@ -2,15 +2,15 @@
 
 SOIMS v1.5 runs one SITE per deployment. Review the following steps in execution order.
 
-- [`execute_mars_data`](query/q01_mars_data.py) — MARS
+- [`query_mars_data`](query/q01_mars_data.py) — MARS
 
-- [`execute_aries_data`](query/q02_aries_data.py) — ARIES
+- [`query_aries_data`](query/q02_aries_data.py) — ARIES
 
-- [`execute_parmi_ipm_raw`](query/q03_parmi_ipm_raw.py) — SQLite
+- [`query_parmi_ipm_raw`](query/q03_parmi_ipm_raw.py) — SQLite
 
-- [`execute_ipm_data`](query/q04_ipm_data.py) — SQLite
+- [`query_ipm_data`](query/q04_ipm_data.py) — SQLite
 
-- [`execute_lot_for_csr`](query/q05_lot_for_csr.py) — SQLite
+- [`query_lot_for_csr`](query/q05_lot_for_csr.py) — SQLite
 
 
 ## Configuration

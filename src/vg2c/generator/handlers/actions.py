@@ -55,8 +55,8 @@ def csr(c, task):
     if report and report.args:
         [file] = report.args
         source = c.frame(file)
-    elif c.stages and key(c.stages[-1].stage.output) == key(task.source):
-        inputs = list(tables(c.stages[-1].stage.query))
+    elif c.stages and key(c.stages[-1].task.output) == key(task.source):
+        inputs = list(tables(c.stages[-1].task))
         if len(inputs) == 1:
             source = c.frame(inputs[0][0])
     columns = (

@@ -2,9 +2,7 @@ import pandas as pd
 import pylog
 from datasyncx import AriesReader
 
-from query import creds, pivot, sql_in_list
-
-logger = pylog.icmpcslog()
+from query import creds, log_query, pivot, sql_in_list
 
 SQL = """
 SELECT
@@ -44,16 +42,12 @@ GROUP BY
 """
 
 
-def execute_aries_data(mars_data, site) -> pd.DataFrame:
-    logger.info("Step 02 [aries_data]: starting...")
+@log_query("Step 02 [aries_data]")
+def query_aries_data(mars_data, site) -> pd.DataFrame:
     if mars_data.empty:
         return pd.DataFrame()
     sql = SQL
     sql = sql.replace("{values_0}", sql_in_list(mars_data["lot_1"], "bams0.lot In"))
     df = AriesReader(**creds()).read(site=site, query=sql)
-    logger.info(f"Step 02 [aries_data]: ARIES returned ({len(df)} rows)")
-    if df.empty:
-        return df
-    df = pivot(df, "parameter", "numeric_value", agg="max")
-    logger.info(f"Step 02 [aries_data]: completed ({len(df)} rows)")
-    return df
+    pylog.icmpcslog().info(f"Step 02 [aries_data]: ARIES returned ({len(df)} rows)")
+    return pivot(df, "parameter", "numeric_value", agg="max")
