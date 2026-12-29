@@ -11,13 +11,15 @@ from .handlers.scripts import legacy
 
 
 def stage(c, task):
-    query = QueryBuilder(task, c.notes, len(c.stages) + 1).build()
+    query = QueryBuilder(task, c, len(c.stages) + 1).build()
     c.stages.append(query)
-    c.imports.add(f"from query import {query.module}")
+    c.imports.add(f"from query.{query.module} import {query.function}")
     args = [c.frame(file) if file else param for param, file in query.params.items()]
     df = task.name + "_df"
-    c.add(f"{df} = {query.module}.run({', '.join(args)})")
-    final = task.queries[-1]
+    c.add(f"{df} = {query.function}({', '.join(args)})")
+    final = task.query
+    if final.options.get("CTROW"):
+        c.pivots[final.options.get("CTARRAY", "").split(",")[0].lower()] = task.output
     headers = None if final.sqlite or final.options.get("CTROW") else final.options.get("HEADERS")
     c.frames[key(task.output)] = Result(task.output, df, headers, c.depth)
     if PureWindowsPath(task.output).drive:

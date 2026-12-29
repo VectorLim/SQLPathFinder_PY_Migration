@@ -5,13 +5,13 @@ from .utilities import deliveries, report, site_branches
 
 
 def normalize(tasks, names):
-    stages = list(group_queries(tasks, names))
+    stages = list(business_steps(tasks))
     steps = early_exits(list(actions(stages)))
     name_stages(steps, names)
     return steps
 
 
-def group_queries(tasks, names):
+def business_steps(tasks):
     # The old site bootstrap generates configsets and validates transient HIST copies.
     # Replace only this recognizable preamble and its VF_CE batch-file trailer.
     starts = [
@@ -21,7 +21,7 @@ def group_queries(tasks, names):
     ]
     if len(starts) >= 2 and any(t.output.lower() == "macrotmp.csv" for t in tasks):
         tasks = tasks[starts[-1] :]
-    rows, pending = {}, []
+    rows = {}
     reports = []
     trailer = False
     for task in site_branches(list(deliveries(tasks))):
@@ -48,17 +48,10 @@ def group_queries(tasks, names):
             if key(task.name) == "histerror.txt" and args[1:3] == ["LE", "0"]:
                 task.kind = "ALWAYS"
         if kind == "QUERY":
-            pending.append(task)
-            if task.output.lower().endswith(".tab") and task.output.lower() not in names:
-                continue
-        if pending:
-            yield Stage(pending)
-            pending = []
+            yield Stage(task)
+            continue
         if kind.startswith("HTML-"):
             task = report(task, reports)
             if task is None:
                 continue
-        if kind != "QUERY":
-            yield task
-    if pending:
-        yield Stage(pending)
+        yield task

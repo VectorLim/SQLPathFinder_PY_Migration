@@ -31,7 +31,7 @@ def generate(root, name, tasks):
 
     def render(file, template=None, **context):
         content = env.get_template((template or file) + ".j2").render(**context)
-        (root / file).write_text(content, encoding="utf-8", newline="\n")
+        (root / file).write_text(content.rstrip() + "\n", encoding="utf-8", newline="\n")
 
     copy_scaffold(root)
     flow, workflow, used = build_steps(tasks)
@@ -64,7 +64,7 @@ def generate(root, name, tasks):
     )
     render("requirements.txt", html="html_report" in flow.operations)
     render("dockerfile", legacy=flow.stubs, assets=flow.assets)
-    stages = [(q.module, _label(q.stage)) for q in flow.stages]
+    stages = [(q.module, q.function, _label(q.stage)) for q in flow.stages]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(flow.notes)))
     validate(root)
 
@@ -83,10 +83,8 @@ def validate(root):
 
 
 def _label(stage):
-    return " → ".join(
-        "SQLite" if q.sqlite else q.options.get("NODE", "Oracle").split(".")[-1].strip("<>")
-        for q in stage.queries
-    )
+    q = stage.query
+    return "SQLite" if q.sqlite else q.options.get("NODE", "Oracle").split(".")[-1].strip("<>")
 
 
 def copy_scaffold(root):

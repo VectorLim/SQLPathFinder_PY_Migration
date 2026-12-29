@@ -1,0 +1,13 @@
+FROM amr-registry.caas.intel.com/soia/ng-icm-pcs-main-config:1.5
+USER root
+WORKDIR /app
+ENV DATASYNCX_ORACLE_POOL_DISABLED=1
+ENV ENV_MODE=production
+ENV FUNCCONF=/etc/icmpcs/conf ENVFUNCAPPLOC=/app PYTHONPATH=/app
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN test -f /app/IntelSHA256RootCA-Base64.crt || cp /usr/local/share/ca-certificates/IntelSHA256RootCA-base64.crt /app/IntelSHA256RootCA-Base64.crt
+COPY main.py ops.py function.py pylog.py datasyncx.yaml /app/
+COPY config/ /app/config/
+COPY query/ /app/query/
+RUN mkdir -p /etc/icmpcs/conf && cp /app/config/func.json /etc/icmpcs/conf/func.json

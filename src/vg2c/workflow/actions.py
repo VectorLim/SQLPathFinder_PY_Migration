@@ -28,8 +28,8 @@ def actions(steps):
         guarded = isinstance(steps[i], Task) and steps[i].kind == "IF-THEN"
         start = i + int(guarded)
         stage = steps[start] if start < len(steps) else None
-        if isinstance(stage, Stage) and len(stage.queries) == 1:
-            query = stage.queries[0]
+        if isinstance(stage, Stage):
+            query = stage.query
             dest = query.output.lower()
             csr = dest.startswith("result_") and re.search(
                 r"\[(HOLD_LOT|AUTO_CONTAIN)\]", query.body, re.I
@@ -94,6 +94,7 @@ def early_exits(steps):
     match steps:
         case [
             Task(kind="START-MACRO", args=[config, *_]),
+            *extracts,
             Stage() as raw,
             Task(kind="IF-THEN") as check,
             Stage() as screen,
@@ -113,6 +114,7 @@ def early_exits(steps):
             Task(kind="END-MACRO"),
         ] if (
             key(config) == "configsets.csv"
+            and all(isinstance(s, Stage) for s in extracts)
             and guard(check, raw)
             and guard(signal, lots)
             and guard(again, lots)
@@ -124,6 +126,7 @@ def early_exits(steps):
             and "IREPOP" in dest
         ):
             return [
+                *extracts,
                 raw,
                 Task({}, "", "EMPTY-RAW", [raw.output]),
                 screen,

@@ -1,0 +1,6 @@
+pandas==3.1.0
+ecs-logging
+python-dotenv
+PyYAML==6.0.3
+structlog==23.1.0
+docker; sys_platform == "win32"

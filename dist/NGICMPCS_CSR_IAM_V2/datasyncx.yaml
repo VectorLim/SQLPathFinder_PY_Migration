@@ -1,0 +1,3 @@
+# Technical owners for failure alerts. Keep credentials in the environment.
+email_receivers: []
+log_level: INFO

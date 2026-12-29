@@ -1,4 +1,4 @@
-"""Render a logical query and its private extracts as one DataFrame function."""
+"""Render one named DataFrame function per source query."""
 
 import keyword
 import re
@@ -25,23 +25,25 @@ def _pivot(task, df, lines):
 class QueryBuilder:
     """Track inputs and emitted statements for one numbered query module."""
 
-    def __init__(self, stage, notes, number):
-        self.stage, self.notes = stage, notes
+    def __init__(self, stage, context, number):
+        self.stage, self.notes = stage, context.notes
         self.module = f"q{number:02}_{stage.name}"
         self.step = f"Step {number:02} [{stage.name}]"
         self.imports, self.constants, self.params, self.lines = set(), {}, {}, []
-        self.frames, self.pivots = {}, {}
-        last = self.stage.queries[-1]
-        join = merge_keys(last)
-        files = {alias.lower(): key(file) for file, alias in tables(last)}
-        self.left_file, self.right_file = (
-            (files.get(join[0]), files.get(join[1])) if join else (None, None)
-        )
+        self.function = f"execute_{stage.name}"
+        self.frames = {}
+        self.available = context.frames
+        self.pivots = context.pivots
 
     def source(self, file):
         filename = key(file)
         if filename not in self.frames:
-            name = identifier(PureWindowsPath(file).stem)
+            result = self.available.get(filename)
+            name = (
+                result.variable.removesuffix("_df")
+                if result
+                else identifier(PureWindowsPath(file).stem)
+            )
             if name in {"site", "cfg", "sql", "pd", "history", "recipients", "conn", "df"}:
                 name += "_input"
             while name in self.params:
@@ -51,34 +53,34 @@ class QueryBuilder:
         return self.frames[filename]
 
     def build(self):
-        for number, task in enumerate(self.stage.queries, 1):
-            self.emit(number, task)
+        task = self.stage.query
+        sql = task.body.strip()
+        inputs = {alias.lower(): self.source(file) for file, alias in tables(task)}
+        lists = list(CSV_LIST.finditer(sql))
+        if not self.try_dataframe(sql, "df", inputs, merge_keys(task), lists):
+            self.emit_sql(task, inputs, sql, lists)
         return self
 
     def template_context(self):
         return dict(
             step=self.step,
+            function=self.function,
             imports=sorted(self.imports),
             constants=self.constants,
             params=self.params,
             body="\n".join(self.lines),
-            mongo=any(q.options.get("OLEDB", "").upper() == "MONGO" for q in self.stage.queries),
+            mongo=self.stage.query.options.get("OLEDB", "").upper() == "MONGO",
         )
-
-    def emit(self, number, task):
-        sql = task.body.strip()
-        df = "df" if number == len(self.stage.queries) else f"raw_{number}"
-        suffix = f"_{number}" if number > 1 else ""
-        inputs = {alias.lower(): self.source(file) for file, alias in tables(task)}
-        joined = merge_keys(task)
-        lists = list(CSV_LIST.finditer(sql))
-        if not self.try_dataframe(sql, df, inputs, joined, lists):
-            self.emit_sql(task, number, df, inputs, sql, suffix, lists)
-        self.frames[key(task.output)] = df
 
     def try_dataframe(self, sql, df, inputs, joined, lists):
         if joined and joined[0] in inputs and joined[1] in inputs:
             left, right, (lk, rk) = joined
+            self.lines.extend(
+                [
+                    f"if {inputs[left]}.empty or {inputs[right]}.empty:",
+                    f"    return {inputs[left]}.drop_duplicates()",
+                ]
+            )
             self.lines.append(
                 f"{df} = pd.merge({inputs[left]}, {inputs[right]}, left_on={list(lk)!r}, "
                 f"right_on={list(rk)!r}, how='left')"
@@ -115,10 +117,17 @@ class QueryBuilder:
             return False
         return True
 
-    def emit_sql(self, task, number, df, inputs, sql, suffix, lists):
+    def emit_sql(self, task, inputs, sql, lists):
+        df = "df"
         changes = []
         sql = expand_lists(task, sql, lists, self.source, self.imports, changes)
         if not task.sqlite:
+            for match in lists:
+                file = re.sub(r"->\d+$", "", match[1])
+                if key(file) in self.available:
+                    self.lines.extend(
+                        [f"if {self.source(file)}.empty:", "    return pd.DataFrame()"]
+                    )
             self.params["site"] = None
             sql, read = remote(task, sql, self.imports, self.notes)
             if "{schema}" in sql:
@@ -127,7 +136,12 @@ class QueryBuilder:
         else:
             self.imports.add("from query import run_sqlite")
             sql = simplify_layers(sql)
-            sql = expand_pivots(sql, self.pivots, changes, inputs)
+            pivots = {
+                m[1].lower(): self.source(self.pivots[m[1].lower()])
+                for m in CROSS.finditer(sql)
+                if m[1].lower() in self.pivots
+            }
+            sql = expand_pivots(sql, pivots, changes, inputs)
         sql, bindings = bind_variables(task, sql, self.params, changes, self.notes, self.stage)
         setup, final = split_sql(sql) if task.sqlite else ("", sql)
         dynamic_setup = bool(setup and changes)
@@ -136,14 +150,14 @@ class QueryBuilder:
             setup = ""
             changes.append("setup, sql = sql.split('-- final query --', 1)")
         if setup:
-            self.constants["SETUP" + suffix] = compact(setup)
-        self.constants["SQL" + suffix] = compact(final)
+            self.constants["SETUP"] = compact(setup)
+        self.constants["SQL"] = compact(final)
         if changes or not task.sqlite:
-            self.lines.extend([f"sql = SQL{suffix}", *changes])
+            self.lines.extend(["sql = SQL", *changes])
         if task.sqlite:
-            args = ["sql" if changes else "SQL" + suffix]
+            args = ["sql" if changes else "SQL"]
             if setup:
-                args.append("setup=SETUP" + suffix)
+                args.append("setup=SETUP")
             elif dynamic_setup:
                 args.append("setup=setup")
             if bindings:
@@ -156,47 +170,15 @@ class QueryBuilder:
                 args.append("**{" + ", ".join(f"{k!r}: {v}" for k, v in inputs.items()) + "}")
             self.lines.append(f"{df} = run_sqlite({', '.join(args)})")
         else:
-            self.remote_result(task, number, df, read)
+            self.remote_result(task, df, read)
         if task.options.get("CTROW"):
             self.imports.add("from query import pivot")
-            if any(CROSS.search(q.body) and not merge_keys(q) for q in self.stage.queries[number:]):
-                self.lines.append(f"{df}_index_size = len({df}.columns) - 2")
             _pivot(task, df, self.lines)
-            self.pivots[task.options.get("CTARRAY", "").split(",")[0].lower()] = df
 
-    def remote_result(self, task, number, df, read):
+    def remote_result(self, task, df, read):
         self.lines.append(f"{df} = {read}")
         node = task.options.get("NODE", "Oracle").strip("<>").split(".")[-1]
         self.lines.append(f'logger.info(f"{self.step}: {node} returned ({{len({df})}} rows)")')
-        if (
-            number == len(self.stage.queries) - 1
-            and self.right_file == key(task.output)
-            and self.left_file in self.frames
-        ):
-            self.lines.extend(
-                [
-                    f"if {df}.empty:",
-                    f"    df = {self.frames[self.left_file]}.drop_duplicates()",
-                    f'    logger.info(f"{self.step}: empty right pull; '
-                    'completed ({len(df)} rows)")',
-                    "    return df",
-                ]
-            )
-        elif (
-            number == len(self.stage.queries)
-            or any(
-                key(re.sub(r"->\d+$", "", m[1])) == key(task.output)
-                for later in self.stage.queries[number:]
-                for m in CSV_LIST.finditer(later.body)
-            )
-            or self.left_file == key(task.output)
-        ):
-            self.lines.extend(
-                [
-                    f"if {df}.empty:",
-                    f'    logger.info("{self.step}: completed (0 rows)")',
-                    "    return pd.DataFrame()",
-                ]
-            )
+        self.lines.extend(["if df.empty:", "    return df"])
         if not task.options.get("CTROW"):
-            self.lines.append(f"{df}.columns = {df}.columns.str.lower()")
+            self.lines.append("df.columns = df.columns.str.lower()")

@@ -61,7 +61,8 @@ def expand_pivots(sql, pivots, changes, inputs):
         sql = sql.replace(marker[0], token)
         changes.extend(
             [
-                f"columns = {frame}.columns[{frame}_index_size:]",
+                f"columns = {frame}.columns["
+                f"{frame}.attrs.get('index_size', len({frame}.columns)):]",
                 f"""projection = ', '.join('{alias}."' + """
                 """col.replace('"', '""') + '"' for col in columns)""",
                 f"sql = sql.replace({token!r}, projection or 'NULL')",

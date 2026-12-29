@@ -32,9 +32,11 @@ def pivot(df: pd.DataFrame, header: str, value: str, agg: str = "first") -> pd.D
     df[header] = df[header].fillna("_unknown_").astype(str).str.lower()
     # Empty strings turn sparse numeric columns into SQLite TEXT (e.g. '900' >= '2000').
     fill = None if pd.api.types.is_numeric_dtype(df[value]) else ""
-    return df.pivot_table(
+    result = df.pivot_table(
         index=index, columns=header, values=value, aggfunc=agg, fill_value=fill
     ).reset_index()
+    result.attrs["index_size"] = len(index)
+    return result
 
 
 def run_sqlite(

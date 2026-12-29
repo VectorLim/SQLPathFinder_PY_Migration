@@ -19,15 +19,19 @@ def name_stages(steps, names):
         filename = stage.output.lower()
         stem = PureWindowsPath(filename).stem
         label = names.get(filename)
-        if label and redundant(label, identifier(stem)):
-            label = None
+        if not label and filename.endswith(".tab") and re.search(r"_(a\d+|sql)_\d+$", stem):
+            node = stage.query.options.get("NODE", "").strip("<>").split(".")[-1]
+            if node and not stage.query.sqlite:
+                label = f"{node}_data"
+            else:
+                label = f"intermediate_{n}"
         if not label and filename == "data.csv" and filename in csr_sources:
             label = "LotForCSR"
         if not label:
             label = next(
                 (v for pattern, v in patterns if fnmatch.fnmatchcase(filename, pattern)), None
             )
-        label = label or stem or stage.queries[-1].options.get("PROMPT-TEXT", f"query_{n}")
+        label = label or stem or stage.query.options.get("PROMPT-TEXT", f"query_{n}")
         base = identifier(re.sub(r"<<<.*?>>>|\{TS\}", "", label, flags=re.I))
         stage.name = base
         suffix = 1
@@ -35,8 +39,3 @@ def name_stages(steps, names):
             suffix += 1
             stage.name = f"{base}_{suffix}"
         used.add(stage.name)
-
-
-def redundant(label, stem):
-    name = identifier(label)
-    return name == stem + "data" or (stem.endswith("_data") and name.endswith(stem[:-5]))

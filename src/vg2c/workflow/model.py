@@ -54,12 +54,12 @@ def tables(task):
 
 @dataclass
 class Stage:
-    queries: list[Task]
+    query: Task
     name: str = ""
 
     @property
     def output(self):
-        return self.queries[-1].output
+        return self.query.output
 
 
 @dataclass

@@ -22,6 +22,7 @@ class WorkflowContext:
     def __init__(self):
         self.lines = []
         self.stages = []
+        self.pivots = {}
         self.blocks = []
         self.imports = set()
         self.operations = {}

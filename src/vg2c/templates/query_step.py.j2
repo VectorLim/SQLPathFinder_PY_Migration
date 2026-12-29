@@ -14,7 +14,7 @@ def _read_mongo(sql):
     raise NotImplementedError("Port the Mongo extraction before running")
 {% endif %}
 
-def run({{ params|join(", ") }}) -> pd.DataFrame:
+def {{ function }}({{ params|join(", ") }}) -> pd.DataFrame:
     logger.info("{{ step }}: starting...")
 {{ body|indent(4, true) }}
     logger.info(f"{{ step }}: completed ({len(df)} rows)")

@@ -52,6 +52,9 @@ def review(project):
     assert (project / "query/__init__.py").read_text() == (TEMPLATES / "query_init.py").read_text()
     for number, path in enumerate(sorted((project / "query").glob("q*.py")), 1):
         assert path.name.startswith(f"q{number:02}_")
+        function = "execute_" + path.stem.split("_", 1)[1]
+        assert f"def {function}(" in path.read_text()
+        assert f"{function}(" in (project / "main.py").read_text()
         body = path.read_text()
         assert f"Step {number:02} [" in body and "starting..." in body and "completed (" in body
         assert 'split(",")' not in body
@@ -405,7 +408,7 @@ def test_real_workflow_offline(tmp_path, offline):
     for msg in (
         "MARS returned",
         "ARIES returned",
-        "Step 03 [lot_for_csr]: completed (1 rows)",
+        "Step 05 [lot_for_csr]: completed (1 rows)",
         "AED action disabled",
         "HIST.txt: appended 1",
         str(mms),
@@ -438,7 +441,7 @@ def test_aed_gating_and_positional_test_calls(tmp_path, offline, monkeypatch):
             "patch_lift_roi_max": [2030, 2040],
         }
     )
-    ipm = app.q02_ipm_data.run(raw)
+    ipm = app.execute_ipm_data(raw)
     cfg = {"dATTB": "Y", "dCSR": "N", "dCCB": "ref"}
     ops.process_csr("KM", lots, ipm, [], cfg)
     ops.process_mms("KM", ipm, [], cfg)
@@ -578,15 +581,17 @@ def test_exports(tmp_path, source):
         query = project / "query"
         assert {p.name for p in query.glob("*.py")} == {
             "__init__.py",
-            "q01_parmi_ipm_raw.py",
-            "q02_ipm_data.py",
-            "q03_lot_for_csr.py",
+            "q01_mars_data.py",
+            "q02_aries_data.py",
+            "q03_parmi_ipm_raw.py",
+            "q04_ipm_data.py",
+            "q05_lot_for_csr.py",
         }
-        raw = (query / "q01_parmi_ipm_raw.py").read_text()
+        raw = (query / "q01_mars_data.py").read_text() + (query / "q02_aries_data.py").read_text()
         assert "Replace(Replace" not in raw and "SELECT * FROM (" in raw
         assert "Interposer_SLI Is Not Null" in raw and "Max(bams3.numeric_value)" in raw
         assert "GROUP BY" in raw and "To_Char(bams0.processing_start_time" in raw
-        screen = (query / "q02_ipm_data.py").read_text()
+        screen = (query / "q04_ipm_data.py").read_text()
         assert screen.count("[lot_1]") == 1 and "a0.*" in screen
         assert "CSRPATH" not in code and "SPFMMSTMP" not in code
 
@@ -609,16 +614,48 @@ def test_native_corpus(tmp_path, source):
 def test_csr_workflow_order():
     tasks, names = load(ROOT / "CSR_IAM_v2.txt")
     steps = normalize(tasks, names)
-    assert [
-        (step.name, len(step.queries)) if isinstance(step, Stage) else step.kind
-        for step in steps
-    ] == [
-        ("parmi_ipm_raw", 3),
+    assert [step.name if isinstance(step, Stage) else step.kind for step in steps] == [
+        "mars_data",
+        "aries_data",
+        "parmi_ipm_raw",
         "EMPTY-RAW",
-        ("ipm_data", 1),
-        ("lot_for_csr", 1),
+        "ipm_data",
+        "lot_for_csr",
         "EMPTY-LOTS",
         "CSR",
         "SMARTAPPEND",
         "MMS",
     ]
+
+
+def test_three_embedded_queries(tmp_path, monkeypatch, offline):
+    source = tmp_path / "Chain.vg2"
+    names = ["FetchLots", "FilterLots", "CountLots"]
+    outputs = ["temp1.tab", "temp2.tab", "final.csv"]
+    source.write_text(
+        "\n".join(f"U->Pre/Post Query:Y{{{n}}}" for n in names)
+        + "\n"
+        + "\n".join(
+            f'/EMBED=VG2;{n}\n"EXCEL:","{out}"' for n, out in zip(names, outputs, strict=True)
+        )
+    )
+    text = block("/ENGINE=SQLite\n/CSV=temp1.tab", "SELECT 1 AS lot")
+    text += block(
+        "/ENGINE=SQLite\n/TABLE=temp1.tab:t\n/CSV=temp2.tab", "SELECT lot FROM t WHERE lot=1"
+    )
+    text += block(
+        "/ENGINE=SQLite\n/TABLE=temp2.tab:t\n/CSV=final.csv", "SELECT count(*) AS n FROM t"
+    )
+    monkeypatch.setattr("vg2c.source.transcribe", lambda path: text)
+    project = convert_file(source)
+    review(project)
+    assert sorted(p.stem for p in (project / "query").glob("q*.py")) == [
+        "q01_fetch_lots",
+        "q02_filter_lots",
+        "q03_count_lots",
+    ]
+    app = offline.load(project)
+    count = Mock(wraps=app.execute_count_lots)
+    monkeypatch.setattr(app, "execute_count_lots", count)
+    assert app.handle()[0]
+    assert count.call_args.args[0]["lot"].tolist() == [1]
