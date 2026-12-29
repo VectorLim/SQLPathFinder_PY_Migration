@@ -1,21 +1,24 @@
 """Map structured nodes and SQLPathFinder command aliases to stateless emitters."""
 
+from typing import Any
+
 from ..source.spfsql import Task
 from ..workflow.model import Action
 from . import actions, archive, control, files, query, reports, scripts
-from .base import Emitter
+from .base import Translator
+from .context import WorkflowContext
 
 
 class Registry:
-    def __init__(self, *emitters: Emitter):
-        self.handlers = {}
+    def __init__(self, *emitters: Translator[Any]) -> None:
+        self.handlers: dict[str | type, Translator[Any]] = {}
         for emitter in emitters:
             for kind in emitter.kinds:
                 if kind in self.handlers:
                     raise ValueError(f"Duplicate emitter for {kind}")
                 self.handlers[kind] = emitter
 
-    def emit(self, step, ctx):
+    def emit(self, step: control.Step, ctx: WorkflowContext) -> None:
         if isinstance(step, control.Block):
             return step.emit(ctx)
         kind = step.kind if isinstance(step, (Task, Action)) else type(step)
@@ -28,21 +31,21 @@ class Registry:
 
 
 DEFAULT = Registry(
-    query.QueryEmitter(),
-    actions.CsrEmitter(),
-    actions.CsrReportEmitter(),
-    actions.MmsEmitter(),
-    files.CopyEmitter(),
-    files.DeliverEmitter(),
-    files.DeleteEmitter(),
-    files.RenameEmitter(),
-    files.WaitEmitter(),
-    files.AppendEmitter(),
-    archive.ArchiveEmitter(),
-    archive.UnzipEmitter(),
-    reports.EmailEmitter(),
-    reports.PlotEmitter(),
-    reports.ReportEmitter(),
-    scripts.WriteEmitter(),
-    scripts.PythonEmitter(),
+    query.Query(),
+    actions.Csr(),
+    actions.CsrReport(),
+    actions.Mms(),
+    files.Copy(),
+    files.Deliver(),
+    files.Delete(),
+    files.Rename(),
+    files.Wait(),
+    files.Append(),
+    archive.Archive(),
+    archive.Unzip(),
+    reports.Email(),
+    reports.Plot(),
+    reports.Report(),
+    scripts.Write(),
+    scripts.Python(),
 )

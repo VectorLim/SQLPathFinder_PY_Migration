@@ -21,6 +21,7 @@ def update_history(hist_path: Path, history_df: pd.DataFrame, new_lots_df: pd.Da
         os.replace(temp.name, hist_path)
     finally:
         Path(temp.name).unlink(missing_ok=True)
-    logger.info(f"HIST.txt: appended {len(combined) - len(previous)} new lots; total={len(combined)}")
+    added = len(combined) - len(previous)
+    logger.info(f"HIST.txt: appended {added} new lots; total={len(combined)}")
     return combined
 {% endif %}

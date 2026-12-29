@@ -1,10 +1,13 @@
 {% if report %}
-def send_csr_report(ipm_df, recipients, cfg):
+def send_csr_report(ipm_df: pd.DataFrame, recipients: list[str], cfg: dict[str, str]) -> None:
     title = {{ report.title|repr }}
     intro = {{ report.intro|repr }}
     report = ipm_df.rename(columns=str.lower)
 {% if report.columns %}
-    report = report[{{ report.columns|repr }}]
+    columns = (
+{% for group in report.columns|batch(5) %}        {{ (group|join(",") ~ ("," if not loop.last else ""))|repr }}
+{% endfor %}    )
+    report = report[columns.split(",")]
 {% endif %}
     summary = "<br>".join(f"{escape(k)}: {escape(cfg[k])}" for k in ("dCSR", "dMWF", "dATTB", "dMST") if k in cfg)
     content = (f"<h2>{escape(title)}</h2><p>{escape(intro)}</p>"

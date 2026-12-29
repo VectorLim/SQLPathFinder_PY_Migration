@@ -2,32 +2,36 @@
 
 import ast
 import inspect
+from pathlib import Path
 from textwrap import dedent
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from ..plan import ProjectPlan
+from ..plan import Operation, ProjectPlan
 from .scaffold import TEMPLATES, copy_scaffold
 
 
-def declaration(function):
+def declaration(operation: Operation) -> str:
     """Emit the original signature and body without the class-only decorator."""
-    source = dedent(inspect.getsource(function))
+    source = dedent(inspect.getsource(operation))
     [node] = ast.parse(source).body
     if not isinstance(node, ast.FunctionDef) or [ast.unparse(d) for d in node.decorator_list] != [
         "staticmethod"
     ]:
-        raise ValueError(f"Expected a standalone static method: {function.__qualname__}")
-    return ast.get_source_segment(source, node)
+        raise ValueError(f"Expected a standalone static method: {operation.__qualname__}")
+    declaration = ast.get_source_segment(source, node)
+    if declaration is None:
+        raise ValueError(f"Missing source for {operation.__qualname__}")
+    return declaration
 
 
-def render_project(root, name, plan: ProjectPlan):
+def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
     env = Environment(
         loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined, keep_trailing_newline=True
     )
     env.filters["repr"] = repr
 
-    def render(file, template=None, **context):
+    def render(file: str, template: str | None = None, **context: object) -> None:
         content = env.get_template((template or file) + ".j2").render(**context)
         (root / file).write_text(content.rstrip() + "\n", encoding="utf-8", newline="\n")
 
@@ -62,5 +66,5 @@ def render_project(root, name, plan: ProjectPlan):
     )
     render("requirements.txt", html="html_report" in plan.operations)
     render("dockerfile", legacy=plan.stubs, assets=plan.assets)
-    stages = [(q.module, q.function, q.engine) for q in plan.queries]
+    stages = [(q.module, q.entrypoint, q.engine) for q in plan.queries]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(plan.notes)))

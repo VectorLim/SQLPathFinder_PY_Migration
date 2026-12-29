@@ -4,8 +4,10 @@ import re
 import sqlite3
 import textwrap
 
+from ..source.spfsql import Task
 
-def split_sql(sql):
+
+def split_sql(sql: str) -> tuple[str, str]:
     """Leave semicolons inside strings, comments and trigger bodies alone."""
     start = 0
     statements = []
@@ -19,7 +21,7 @@ def split_sql(sql):
     return "\n".join(statements[:-1]), statements[-1]
 
 
-def compact(sql):
+def compact(sql: str) -> str:
     """Wrap long runs of simple exported column projections without touching expressions."""
     lines, columns = [], []
     for line in sql.strip().splitlines() + [""]:
@@ -55,7 +57,7 @@ def compact(sql):
     return "\n".join(lines).strip().replace("\\", "\\\\").replace('"""', r"\"\"\"")
 
 
-def _oracle(sql):
+def _oracle(sql: str) -> str:
     """Fold SPF's line-oriented file wrapper only when both projections match."""
     escape = (
         r"(?:Replace\(){6}(\w+),',',';'\),chr\(9\),' '\),chr\(10\),' '\),"
@@ -114,7 +116,7 @@ def _oracle(sql):
     return query
 
 
-def simplify_layers(sql):
+def simplify_layers(sql: str) -> str:
     """Keep the initial subset, then fold exact, ordered pass-through prefixes."""
     init = re.search(r"(?is)CREATE TABLE T_L0_Init AS\s+SELECT /\*L0\*/(.*?)\nFROM\b", sql)
     if not init:
@@ -154,7 +156,9 @@ def simplify_layers(sql):
     return sql
 
 
-def remote(task, sql, imports, notes, changes):
+def remote(
+    task: Task, sql: str, imports: set[str], notes: list[str], changes: list[str]
+) -> tuple[str, str]:
     node = task.node.upper()
     if task.mongo:
         notes.append("Mongo extraction needs a reviewed reader and site mapping before use.")

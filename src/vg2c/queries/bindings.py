@@ -1,11 +1,20 @@
 """Bind configuration, CSV lists and dynamic pivot columns to SQL."""
 
+from __future__ import annotations
+
 import re
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from ..workflow.model import CROSS, SWITCHES, key
 
+if TYPE_CHECKING:
+    from . import QueryBuilder
 
-def expand_lists(sql, lists, query, changes):
+
+def expand_lists(
+    sql: str, lists: list[re.Match[str]], query: QueryBuilder, changes: list[str]
+) -> str:
     original = sql
     guarded = set()
     for i, item in enumerate(lists):
@@ -33,7 +42,7 @@ def expand_lists(sql, lists, query, changes):
     return sql
 
 
-def bind_variables(sql, query, changes):
+def bind_variables(sql: str, query: QueryBuilder, changes: list[str]) -> tuple[str, dict[str, str]]:
     bindings = {}
     for var in dict.fromkeys(re.findall(r"<<<(\w+)>>>", sql)):
         token = f"<<<{var}>>>"
@@ -57,7 +66,13 @@ def bind_variables(sql, query, changes):
     return sql, bindings
 
 
-def expand_pivots(sql, pivots, source, changes, inputs):
+def expand_pivots(
+    sql: str,
+    pivots: dict[str, str],
+    source: Callable[[str], str],
+    changes: list[str],
+    inputs: dict[str, str],
+) -> str:
     for marker in CROSS.finditer(sql):
         alias = marker[1].lower()
         if alias not in pivots:

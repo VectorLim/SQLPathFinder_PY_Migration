@@ -13,7 +13,7 @@ SPECIAL = {
 }
 
 
-def text(value):
+def text(value: str) -> str:
     parts = []
     for index, part in enumerate(MACRO.split(value)):
         if index % 2:

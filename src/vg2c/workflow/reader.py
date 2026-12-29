@@ -1,21 +1,24 @@
 """Read nested blocks in order. Each branch inherits its own row bindings."""
 
+from collections.abc import Iterable, Iterator
+
 from ..emitters.actions import attach, projection, report_for
-from ..emitters.control import Block, Conditional, Loop
-from ..emitters.files import AppendEmitter, DeliverEmitter
-from ..emitters.reports import ReportEmitter
+from ..emitters.control import Block, Conditional, Loop, Step
+from ..emitters.files import Append, Deliver
+from ..emitters.reports import Report
+from ..source.spfsql import Task
 from .bootstrap import business_tasks
 from .model import Action, Stage
 from .naming import name_stages
 
 
-def normalize(tasks, names):
-    stream = iter(DeliverEmitter.deliveries(list(business_tasks(tasks))))
+def normalize(tasks: list[Task], names: dict[str, str]) -> list[Step]:
+    stream = iter(Deliver.deliveries(list(business_tasks(tasks))))
 
-    def read_block(inherited, *expected):
+    def read_block(inherited: dict[str, str], *expected: str) -> tuple[list[Step], str | None]:
         rows = inherited.copy()
-        reports = []
-        steps = []
+        reports: list[tuple[str, str]] = []
+        steps: list[Step] = []
         for task in stream:
             kind = task.kind
             if kind in ("ELSE", "END-IF", "END-MACRO"):
@@ -24,7 +27,7 @@ def normalize(tasks, names):
                 return steps, kind
             if kind == "IF-THEN":
                 block = Conditional.read(task, rows, read_block)
-                steps.append(AppendEmitter.history_update(block) or block)
+                steps.append(Append.history_update(block) or block)
             elif kind == "START-MACRO":
                 steps.extend(Loop.read(task, rows, read_block))
             elif kind == "ROWS-IN-FILE":
@@ -33,9 +36,10 @@ def normalize(tasks, names):
                 steps.append(projection(Stage(task)))
             elif kind != "HTML-DELETE" and "JMP" not in kind:
                 if kind.startswith("HTML-"):
-                    task = ReportEmitter.report(task, reports)
-                    if task is None:
+                    report = Report.report(task, reports)
+                    if report is None:
                         continue
+                    task = report
                 previous = steps[-1] if steps else None
                 if isinstance(previous, Action) and attach(previous, task):
                     continue
@@ -49,7 +53,7 @@ def normalize(tasks, names):
     return steps
 
 
-def walk(steps):
+def walk(steps: Iterable[Step]) -> Iterator[Step]:
     for step in steps:
         yield step
         if isinstance(step, Block):

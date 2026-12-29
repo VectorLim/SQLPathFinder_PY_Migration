@@ -2,12 +2,14 @@
 
 import ast
 
+from ..plan import ProjectPlan
 from ..workflow.model import key
 from .context import WorkflowContext
-from .registry import DEFAULT
+from .control import Step
+from .registry import DEFAULT, Registry
 
 
-def plan_workflow(steps, registry=DEFAULT):
+def plan_workflow(steps: list[Step], registry: Registry = DEFAULT) -> ProjectPlan:
     ctx = WorkflowContext(registry)
     ctx.emit_all(steps)
     plan = ctx.plan

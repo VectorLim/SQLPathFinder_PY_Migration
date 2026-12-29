@@ -27,13 +27,6 @@ dATTB,N,Enable AED actions
 """
 
 
-def get_site() -> str:
-    site = os.getenv("SITE", "").strip()
-    if not site:
-        raise RuntimeError("Environment variable SITE is not set")
-    return site
-
-
 def get_base_path(site: str, env_mode: str) -> Path:
     if env_mode == "production":
         return Path(ICMPCS_MOUNT)
@@ -95,25 +88,32 @@ def handle(
     body: str | None = None,
 ) -> tuple[bool, str, str]:
     print("SOIMS_HANDLER_INVOKED", flush=True)
-    site = get_site()
+    site = os.getenv("SITE", "").strip()
+    if not site:
+        raise RuntimeError("Environment variable SITE is not set")
     env_mode = ops.get_env_mode()
     pylog.site_tz = get_site_tz(site)
     site_dir = setup_folders(site, env_mode)
     start_time = datetime.now(pylog.site_tz)
-    config = {}
+    config: dict[str, str] = {}
     try:
         config = read_config_values(site_dir)
         switches = {k: config[k] for k in ACTION_SWITCHES}
-        logger.info(
-            f"Starting {script_name} for site={site}, ENV_MODE={env_mode}, switches={switches}"
-        )
+        logger.info(f"Starting {script_name} site={site}, ENV_MODE={env_mode}, switches={switches}")
         return _handle(job_id, context, header, body, site=site, site_dir=site_dir, cfg=config)
     finally:
         append_run_log(site, site_dir, start_time, datetime.now(pylog.site_tz), config)
 
 
 def _handle(
-    job_id, context, header, body, *, site: str, site_dir: Path, cfg: dict[str, str]
+    job_id: str | None,
+    context: str | None,
+    header: str | None,
+    body: str | None,
+    *,
+    site: str,
+    site_dir: Path,
+    cfg: dict[str, str],
 ) -> tuple[bool, str, str]:
     recipients = ops.load_recipients(site_dir)
 

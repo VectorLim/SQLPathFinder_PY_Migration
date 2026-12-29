@@ -1,17 +1,28 @@
+from __future__ import annotations
+
 import fnmatch
-from pathlib import PureWindowsPath
+from collections.abc import Iterator
+from pathlib import Path, PureWindowsPath
+from typing import TYPE_CHECKING
 
 from ..source.spfsql import Task
 from ..workflow.model import key
-from .base import Emitter
+from .base import Translator
+from .context import WorkflowContext
+from .control import Conditional
 from .expressions import text
 
+if TYPE_CHECKING:
+    import pandas as pd
 
-class CopyEmitter(Emitter):
+
+class Copy(Translator[Task]):
     kinds = ("SPFCOPY", "COPY", "ROBOCOPY")
 
     @staticmethod
-    def copy_files(destination, *patterns, move=False, exact=False):
+    def copy_files(
+        destination: Path, *patterns: Path, move: bool = False, exact: bool = False
+    ) -> None:
         import shutil
 
         folder = destination.parent if exact else destination
@@ -27,9 +38,7 @@ class CopyEmitter(Emitter):
                 else:
                     shutil.copy2(item, target)
 
-    function = copy_files
-
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         args = task.args
         robo = task.kind == "ROBOCOPY"
         pattern, folder, dest = args[:3] if robo else (args[0], ".", args[1])
@@ -42,9 +51,7 @@ class CopyEmitter(Emitter):
         if not exact and folder == "." and "/MOV" in args and (matches := ctx.matching(pattern)):
             for result in matches:
                 ctx.add(
-                    ctx.call(
-                        DeliverEmitter.function, target, text(result.file), ctx.frame(result.file)
-                    )
+                    ctx.call(Deliver.deliver, target, text(result.file), ctx.frame(result.file))
                 )
             return
         sources = []
@@ -57,23 +64,23 @@ class CopyEmitter(Emitter):
             options["exact"] = True
         if "/MOV" in args:
             options["move"] = True
-        ctx.add(ctx.call(self.function, target, *sources, **options))
+        ctx.add(ctx.call(self.copy_files, target, *sources, **options))
 
 
-class DeliverEmitter(Emitter):
+class Deliver(Translator[Task]):
     kinds = ("DELIVER",)
 
     @staticmethod
-    def deliver(destination, filename, frame, columns=None):
+    def deliver(
+        destination: Path, filename: str, frame: pd.DataFrame, columns: str | None = None
+    ) -> None:
         destination.mkdir(parents=True, exist_ok=True)
         if columns is not None:
             frame = frame.reindex(columns=columns.split(",")).drop_duplicates()
         frame.to_csv(destination / filename, index=False)
 
-    function = deliver
-
     @staticmethod
-    def deliveries(tasks):
+    def deliveries(tasks: list[Task]) -> Iterator[Task]:
         """Replace the MMS header, append, rename and move sequence with one CSV write."""
         i = 0
         while i < len(tasks):
@@ -107,42 +114,40 @@ class DeliverEmitter(Emitter):
             yield tasks[i]
             i += 1
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         file, name, dest = task.args[:3]
         ctx.add(
-            ctx.call(self.function, ctx.path(dest), text(name), ctx.frame(file), repr(task.body))
+            ctx.call(self.deliver, ctx.path(dest), text(name), ctx.frame(file), repr(task.body))
         )
 
 
-class DeleteEmitter(Emitter):
+class Delete(Translator[Task]):
     kinds = ("SPFDELETE", "DELETE")
 
     @staticmethod
-    def delete_files(*patterns):
+    def delete_files(*patterns: Path) -> None:
         for pattern in patterns:
             for item in pattern.parent.glob(pattern.name):
                 item.unlink(missing_ok=True)
 
-    function = delete_files
-
-    def emit(self, task, ctx):
-        ctx.add(ctx.call(self.function, *(ctx.path(f) for f in task.args[0].split(",") if f)))
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        ctx.add(ctx.call(self.delete_files, *(ctx.path(f) for f in task.args[0].split(",") if f)))
 
 
-class RenameEmitter(Emitter):
+class Rename(Translator[Task]):
     kinds = ("SPFRENAME", "RENAME")
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         old, new = task.args[:2]
         ctx.materialize(old)
         ctx.add(f"({ctx.path(old)}).rename({ctx.path(new)})")
 
 
-class WaitEmitter(Emitter):
+class Wait(Translator[Task]):
     kinds = ("WAITFILE", "WAIT-FILE")
 
     @staticmethod
-    def wait_file(path, seconds):
+    def wait_file(path: Path, seconds: int) -> None:
         import time
 
         for _ in range(seconds):
@@ -151,27 +156,23 @@ class WaitEmitter(Emitter):
             time.sleep(1)
         raise TimeoutError("Input file did not arrive")
 
-    function = wait_file
-
-    def emit(self, task, ctx):
-        ctx.add(ctx.call(self.function, ctx.path(task.args[0]), str(int(task.args[1]))))
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        ctx.add(ctx.call(self.wait_file, ctx.path(task.args[0]), str(int(task.args[1]))))
 
 
-class AppendEmitter(Emitter):
+class Append(Translator[Task]):
     kinds = ("SMARTAPPEND", "SMART-APPEND")
 
     @staticmethod
-    def smart_append(path, old, new):
+    def smart_append(path: Path, old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
         import pandas as pd
 
         combined = pd.concat([old, new]).drop_duplicates()
         combined.to_csv(path, index=False)
         return combined
 
-    function = smart_append
-
     @staticmethod
-    def history_update(block):
+    def history_update(block: Conditional) -> Task | None:
         test = block.test
         if block.otherwise is not None or key(test.row_file or "") != "histerror.txt":
             return None
@@ -190,9 +191,9 @@ class AppendEmitter(Emitter):
                 return append
         return None
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         old, new = map(ctx.frame, task.args[:2])
         if old == "history_df":
             ctx.add(f"history_df = ops.update_history(hist_path, history_df, {new})")
         else:
-            ctx.add(ctx.call(self.function, ctx.path(task.args[0]), old, new))
+            ctx.add(ctx.call(self.smart_append, ctx.path(task.args[0]), old, new))

@@ -1,5 +1,5 @@
 {% if csr %}
-def process_csr(site, lots_df, ipm_df, cfg):
+def process_csr(site: str, lots_df: pd.DataFrame, ipm_df: pd.DataFrame, cfg: dict[str, str]) -> None:
     if cfg.get("dCSR") == "Y" and cfg.get("dATTB") == "Y":
         lots = lots_df[{{ csr.lot|repr }}].drop_duplicates()
         logger.info(f"AED {{ csr.method }} enabled for {len(lots)} candidates")

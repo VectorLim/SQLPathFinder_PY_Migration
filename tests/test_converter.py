@@ -5,6 +5,7 @@ import csv
 import importlib
 import os
 import py_compile
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,10 +55,18 @@ def review(project):
     assert (project / "query/__init__.py").read_text() == (TEMPLATES / "query_init.py").read_text()
     for number, path in enumerate(sorted((project / "query").glob("q*.py")), 1):
         assert path.name.startswith(f"q{number:02}_")
-        function = "query_" + path.stem.split("_", 1)[1]
-        assert f"def {function}(" in path.read_text()
-        assert f"{function}(" in (project / "main.py").read_text()
+        entrypoint = "query_" + path.stem.split("_", 1)[1]
         body = path.read_text()
+        query = next(
+            node
+            for node in ast.parse(body).body
+            if isinstance(node, ast.FunctionDef) and node.name == entrypoint
+        )
+        assert ast.unparse(query.returns) == "pd.DataFrame"
+        types = {"site": "str", "cfg": "dict[str, str]", "recipients": "list[str]"}
+        for arg in query.args.args:
+            assert ast.unparse(arg.annotation) == types.get(arg.arg, "pd.DataFrame")
+        assert f"{entrypoint}(" in (project / "main.py").read_text()
         assert f'@log_query("Step {number:02} [' in body
         assert 'split(",")' not in body
     assert "ng-icm-pcs-main-config:1.5" in docker
@@ -298,12 +307,14 @@ def test_wait_and_archives(tmp_path, offline):
     review(project)
     source = (project / "ops.py").read_text()
     assert source.count("def wait_file(") == 1
-    assert all(dep not in source for dep in ("pandas", "datasyncx", "jinja2", "shutil"))
+    # File-only operations must load with just the standard library.
+    subprocess.run([sys.executable, "-I", "-S", project / "ops.py"], check=True)
+    assert all(dep not in source for dep in ("datasyncx", "jinja2", "shutil"))
     assert offline.load(project).handle()[0]
     work = next((project / "KM/output").iterdir())
     assert (work / "unpacked/note.txt").read_text() == "abc"
     with pytest.raises(TimeoutError):
-        files.WaitEmitter.function(work / "missing", 0)
+        files.Wait.wait_file(work / "missing", 0)
 
 
 def test_reports_and_attachments(tmp_path, offline):
@@ -337,7 +348,7 @@ def test_plain_templates_and_append(tmp_path, offline, monkeypatch):
     assert os.environ["offline"] == "offline-test"
     path = tmp_path / "rows.csv"
     rows = pd.DataFrame({"id": ["01", "02"]})
-    files.AppendEmitter.function(path, rows, pd.DataFrame({"id": ["02", "03"]}))
+    files.Append.smart_append(path, rows, pd.DataFrame({"id": ["02", "03"]}))
     assert path.read_text().splitlines() == ["id", "01", "02", "03"]
 
 
@@ -775,7 +786,7 @@ def test_registry_rejects_duplicate_aliases():
     from vg2c.emitters.registry import Registry
 
     with pytest.raises(ValueError, match="Duplicate emitter for SPFCOPY"):
-        Registry(files.CopyEmitter(), files.CopyEmitter())
+        Registry(files.Copy(), files.Copy())
 
 
 def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
@@ -789,10 +800,10 @@ def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
     code = (project / "ops.py").read_text()
     assert code.count("def copy_files(") == 1
     assert "def deliver(" not in code
-    assert "CopyEmitter" not in code and "@staticmethod" not in code
+    assert "Copy" not in code and "@staticmethod" not in code
     app = offline.load(project)
-    assert files.CopyEmitter.function is files.CopyEmitter.copy_files
-    assert inspect.signature(app.ops.copy_files) == inspect.signature(files.CopyEmitter.function)
+    assert not hasattr(files.Copy, "function")
+    assert inspect.signature(app.ops.copy_files) == inspect.signature(files.Copy.copy_files)
     assert app.handle()[0]
     work = next((tmp_path / app.script_name / "KM/output").iterdir())
     assert (work / "renamed.txt").read_text() == "payload"
@@ -811,9 +822,9 @@ def test_operation_registration_checks_calls_and_name_collisions():
 
     ctx = WorkflowContext(DEFAULT)
     with pytest.raises(TypeError, match="destination"):
-        ctx.call(files.CopyEmitter.function)
+        ctx.call(files.Copy.copy_files)
     assert not ctx.plan.operations
-    ctx.call(files.CopyEmitter.function, "work", "source")
+    ctx.call(files.Copy.copy_files, "work", "source")
     with pytest.raises(ValueError, match="Conflicting runtime functions named copy_files"):
         ctx.call(Other.copy_files, "work")
 

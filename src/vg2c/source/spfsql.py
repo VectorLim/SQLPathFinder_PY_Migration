@@ -14,23 +14,23 @@ class Task:
     name: str = ""
 
     @property
-    def output(self):
+    def output(self) -> str:
         return self.options.get("CSV", "")
 
     @property
-    def node(self):
+    def node(self) -> str:
         return self.options.get("NODE", "").split(".")[-1].strip("<>")
 
     @property
-    def mongo(self):
+    def mongo(self) -> bool:
         return self.options.get("OLEDB", "").upper() == "MONGO"
 
     @property
-    def engine(self):
+    def engine(self) -> str:
         return "SQLite" if self.sqlite else self.node or "Oracle"
 
     @property
-    def sqlite(self):
+    def sqlite(self) -> bool:
         return "sqlite" in (self.options.get("ENGINE", "") + self.options.get("OLEDB", "")).lower()
 
 
@@ -44,7 +44,7 @@ def parse(text: str) -> list[Task]:
     text = text.replace("\r\n", "\n").strip()
     if text.startswith("`<----"):
         text = text[1:].removesuffix("`")
-    tasks = []
+    tasks: list[Task] = []
     for block in re.split(r"(?im)^[ \t]*<---- New Query ---->[ \t]*\r?$", text):
         if not block.strip():
             continue

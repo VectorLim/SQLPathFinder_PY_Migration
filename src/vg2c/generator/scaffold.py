@@ -13,7 +13,7 @@ STATIC = {
 }
 
 
-def copy_scaffold(root):
+def copy_scaffold(root: Path) -> None:
     root.mkdir()
     (root / "query").mkdir()
     for folder in ("config", ".github"):

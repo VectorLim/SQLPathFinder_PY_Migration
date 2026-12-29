@@ -41,7 +41,7 @@ See the [generated CSR example](dist/NGICMPCS_CSR_IAM_V2/main.py) and its [five 
 
 1. **Read the source.** `source/` obtains an SPFSQL export from native VG2 or reads a TXT export. Both use the same parser.
 2. **Read the workflow.** `workflow/reader.py` traverses the source once and keeps row references local to each branch. In `emitters/control.py`, `Conditional` parses comparisons, pairs IF and ELSE bodies and emits their Python. `Loop` owns macro boundaries and iteration. Invalid nesting stops conversion. The SOIMS adapter supplies site setup and the run log. The recognized history transaction becomes one atomic update.
-3. **Plan the Python project.** `emitters/planner.py` walks the blocks in source order. The registry selects an emitter for each node. `queries/` prepares the SQL, input bindings and Python for one numbered module per business query. The resulting `ProjectPlan` contains the workflow, query modules, runtime helpers and deployment assets.
+3. **Plan the Python project.** `emitters/planner.py` walks the blocks in source order. The registry selects a translator for each node. `queries/` prepares the SQL, input bindings and Python for one numbered module per business query. The resulting `ProjectPlan` contains the workflow, query modules, runtime helpers and deployment assets.
 4. **Render and validate.** `generator/scaffold.py` copies static files, `generator/renderer.py` fills the templates and `generator/validate.py` checks Python syntax and runs Ruff. The converter publishes the staging directory only after these checks succeed.
 
 ### Reading the CSR example
@@ -50,22 +50,29 @@ The raw-data check encloses screening and history deduplication. A skipped query
 
 ### Adding a utility
 
-1. Choose a module under `emitters/`. Define the runtime function as a static method on its emitter and keep runtime imports inside that method. Assign it once inside the class, for example `function = copy_files`. See `emitters/archive.py` for an example.
-2. Subclass `Emitter`, declare the accepted command aliases in `kinds`, and implement `emit(task, ctx)`. Use `ctx.frame` for DataFrames, `ctx.path` for translated paths, and `ctx.add(ctx.call(self.function, ...))` to include a helper once and emit its call.
-3. Add the emitter to `emitters/registry.py`. Duplicate aliases are rejected. Add an offline conversion test covering the generated call and its runtime effect.
+1. Choose a module under `emitters/`. Define the typed runtime function as a static method on its translator and keep runtime imports inside that method. See `emitters/archive.py` for an example.
+2. Subclass `Translator[Task]`, declare the accepted command aliases in `kinds`, and implement `emit(task, ctx)`. Use `ctx.frame` for DataFrames, `ctx.path` for translated paths, and `ctx.add(ctx.call(self.copy_files, ...))` to include a helper once and emit its call.
+3. Add the translator to `emitters/registry.py`. Duplicate aliases are rejected. Add an offline conversion test covering the generated call and its runtime effect.
 
 ### What gets copied into the generated project
 
-`CopyEmitter.copy_files` is the single source of the signature and implementation for COPY, SPFCOPY and ROBOCOPY. The class attribute `function` points to that same method. The planner checks each call against its signature and registers the function by name. The renderer extracts the complete function declaration for `ops.py`, leaving out the class and decorator. Every use in `main.py` calls `ops.copy_files(...)`. Unused helpers are omitted. Two different implementations claiming the same name stop conversion.
+`Copy.copy_files` is the single source of the signature and implementation for COPY, SPFCOPY and ROBOCOPY. The planner checks each call against its signature and registers the function by name. The renderer extracts the complete function declaration for `ops.py`, leaving out the class and decorator. Every use in `main.py` calls `ops.copy_files(...)`. Unused helpers are omitted. Two different implementations claiming the same name stop conversion.
 
 Run `python -m vg2c examples/copy.txt -o review-copy` to inspect [the three-command example](examples/copy.txt). Look for three calls in `review-copy/main.py` and one declaration in `review-copy/ops.py`.
 
 Workflow-specific code such as CSR field mappings still uses templates, because its Python expressions depend on the input workflow.
 
+### Type checking
+
+`Translator[Task]` handles utility commands, `Translator[Stage]` handles queries and `Translator[Action]` handles CSR and MMS. Control blocks own their children. The registry dispatches these different input types at runtime.
+
+Strict mypy checks the converter and static Python templates. Generated operations inherit the method annotations, and query parameters distinguish DataFrames, the site, recipients and configuration. The converter can generate a project without importing pandas or deployment services.
+
 ## Offline verification
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m mypy
 .\.venv\Scripts\python.exe -m pytest -q tests/test_converter.py
 .\.venv\Scripts\python.exe -m ruff check src/vg2c tests/test_converter.py tests/deployment
 ```

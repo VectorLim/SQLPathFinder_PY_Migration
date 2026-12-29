@@ -1,16 +1,26 @@
+from __future__ import annotations
+
 import re
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..source.spfsql import Task
-from .archive import ArchiveEmitter
-from .base import Emitter
+from .archive import Archive
+from .base import Translator
+from .context import WorkflowContext
 from .expressions import text
 
+if TYPE_CHECKING:
+    import pandas as pd
 
-class EmailEmitter(Emitter):
+
+class Email(Translator[Task]):
     kinds = ("SQLPATHFINDER_EMAIL", "SPFEMAIL", "EMAIL", "OUTLOOK")
 
     @staticmethod
-    def mail(title, content, recipients, attachment=None):
+    def mail(
+        title: str, content: str, recipients: list[str], attachment: Path | None = None
+    ) -> None:
         from datasyncx.utils.send_mail import send_msg
 
         extra = {"file": str(attachment)} if attachment else {}
@@ -18,21 +28,17 @@ class EmailEmitter(Emitter):
             mail_title=title, mail_content=content, receiver=recipients, format_="html", **extra
         )
 
-    function = mail
-
     @classmethod
-    def send(cls, ctx, title, content, files):
+    def send(cls, ctx: WorkflowContext, title: str, content: str, files: str) -> None:
         paths = []
         for file in filter(None, files.split(",")):
             ctx.materialize(file)
             paths.append(ctx.path(file))
         if len(paths) > 1:
-            paths = [
-                ctx.call(ArchiveEmitter.function, "work / 'attachments.zip'", *paths, exact=True)
-            ]
-        ctx.add(ctx.call(cls.function, text(title), content, "recipients", *paths))
+            paths = [ctx.call(Archive.zip_files, "work / 'attachments.zip'", *paths, exact=True)]
+        ctx.add(ctx.call(cls.mail, text(title), content, "recipients", *paths))
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         files, _, title, body = (task.args + [""] * 4)[:4]
         content = text(body)
         if body.lower().endswith((".htm", ".html", ".txt")):
@@ -40,38 +46,36 @@ class EmailEmitter(Emitter):
         self.send(ctx, title, content, files)
 
 
-class PlotEmitter(Emitter):
+class Plot(Translator[Task]):
     kinds = ("HTML-RPLOT",)
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         ctx.plan.notes.append(
             "Review legacy R plots separately. HTML tables and attachments are retained."
         )
 
 
-class ReportEmitter(Emitter):
+class Report(Translator[Task]):
     kinds = ("HTML-REPORT",)
 
     @staticmethod
-    def html_report(title, intro, *frames):
+    def html_report(title: str, intro: str, *frames: pd.DataFrame) -> str:
         from jinja2 import Template
 
         template = Template("<h2>{{ title | e }}</h2><p>{{ intro | e }}</p>{{ tables }}")
         tables = "".join(frame.to_html(index=False) for frame in frames)
-        return template.render(title=title, intro=intro, tables=tables)
-
-    function = html_report
+        return str(template.render(title=title, intro=intro, tables=tables))
 
     @staticmethod
-    def report(task, reports):
+    def report(task: Task, reports: list[tuple[str, str]]) -> Task | None:
         """Collect HTML input blocks until the layout or run that consumes them."""
-        fields = {}
+        fields: dict[str, str] = {}
         for name, value in re.findall(r"(?m)^:([\w-]+):(.*)", task.body):
             fields.setdefault(name.upper(), value.strip())
         src = re.search(r"(?im)^INPUT-FILE<\\+>([^<\r\n]+)", task.body)
         if src:
-            columns = re.search(r"(?im)^COLUMN-DATA(.+)$", task.body)
-            selected = re.split(r"<\\+>", columns[1])[2:] if columns else []
+            match = re.search(r"(?im)^COLUMN-DATA(.+)$", task.body)
+            selected = re.split(r"<\\+>", match[1])[2:] if match else []
             reports.append((src[1], ",".join(filter(None, selected))))
         if task.kind == "HTML-RPLOT":
             return task
@@ -95,11 +99,11 @@ class ReportEmitter(Emitter):
         }
         return Task(options, intro, "HTML-REPORT", files, name=title)
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         files = task.args or list(ctx.frames)[-1:]
-        html = ctx.call(self.function, text(task.name), text(task.body), *map(ctx.frame, files))
+        html = ctx.call(self.html_report, text(task.name), text(task.body), *map(ctx.frame, files))
         if task.output.upper().startswith("EMAIL:") or task.options.get("OUTLOOK") == "Y":
-            EmailEmitter.send(ctx, task.name, html, task.options["EM-A"])
+            Email.send(ctx, task.name, html, task.options["EM-A"])
         else:
             path = ctx.path(task.output or "report.html")
             ctx.add(f"({path}).write_text({html}, encoding='utf-8')")

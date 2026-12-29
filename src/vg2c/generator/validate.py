@@ -1,9 +1,10 @@
 import ast
 import subprocess
 import sys
+from pathlib import Path
 
 
-def check_declarations(tree):
+def check_declarations(tree: ast.Module) -> None:
     names = set()
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef):
@@ -13,7 +14,7 @@ def check_declarations(tree):
         names.add(node.name)
 
 
-def validate(root):
+def validate(root: Path) -> None:
     for file in root.rglob("*.py"):
         tree = ast.parse(file.read_text(encoding="utf-8"), filename=file.name)
         if file == root / "ops.py":

@@ -2,13 +2,14 @@ import ast
 import re
 from pathlib import PureWindowsPath
 
-from ..source.spfsql import arguments
+from ..source.spfsql import Task, arguments
 from ..workflow.model import identifier, key
-from .base import Emitter
+from .base import Translator
+from .context import WorkflowContext
 from .expressions import MACRO, text
 
 
-def legacy(ctx, task):
+def legacy(ctx: WorkflowContext, task: Task) -> None:
     name = identifier(task.kind)
     ctx.plan.imports.add("import legacy_win")
     raw = task.options.get("UTILITIES", task.kind)
@@ -18,10 +19,10 @@ def legacy(ctx, task):
     ctx.add(f"legacy_win.{name}()")
 
 
-class WriteEmitter(Emitter):
+class Write(Translator[Task]):
     kinds = ("WRITE-FILE", "WRITE-FILE2")
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         file = task.output or task.args[0]
         body = task.body.partition("<EOF>")[0] or (task.args[1] if len(task.args) > 1 else "")
         chunks = re.split(r"""(\\\\[\w.-]+\\[^,\r\n'"]+)""", body)
@@ -41,10 +42,10 @@ class WriteEmitter(Emitter):
         ctx.add(f"({ctx.path(file)}).write_text({content}, encoding='utf-8', newline='\\n')")
 
 
-class PythonEmitter(Emitter):
+class Python(Translator[Task]):
     kinds = ("PYTHON", "RUN_PYTHON_SCRIPT", "PYSCRIPT")
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         if task.kind == "PYSCRIPT" and task.body.strip():
             ast.parse(task.body)
             for line in task.body.splitlines():

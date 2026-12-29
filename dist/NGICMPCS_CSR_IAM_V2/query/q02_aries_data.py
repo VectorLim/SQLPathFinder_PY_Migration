@@ -43,11 +43,11 @@ GROUP BY
 
 
 @log_query("Step 02 [aries_data]")
-def query_aries_data(mars_data, site) -> pd.DataFrame:
+def query_aries_data(mars_data: pd.DataFrame, site: str) -> pd.DataFrame:
     if mars_data.empty:
         return pd.DataFrame()
     sql = SQL
     sql = sql.replace("{values_0}", sql_in_list(mars_data["lot_1"], "bams0.lot In"))
-    df = AriesReader(**creds()).read(site=site, query=sql)
+    df: pd.DataFrame = AriesReader(**creds()).read(site=site, query=sql)
     pylog.icmpcslog().info(f"Step 02 [aries_data]: ARIES returned ({len(df)} rows)")
     return pivot(df, "parameter", "numeric_value", agg="max")

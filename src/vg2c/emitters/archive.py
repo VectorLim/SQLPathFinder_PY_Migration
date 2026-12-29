@@ -1,12 +1,24 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..source.spfsql import Task
 from ..workflow.model import key
-from .base import Emitter
+from .base import Translator
+from .context import WorkflowContext
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
-class ArchiveEmitter(Emitter):
+class Archive(Translator[Task]):
     kinds = ("SPFZIP", "ZIP")
 
     @staticmethod
-    def zip_files(destination, *sources, exact=False):
+    def zip_files(
+        destination: Path, *sources: Path | tuple[str, pd.DataFrame], exact: bool = False
+    ) -> Path:
         """Accept path patterns or (archive name, DataFrame) pairs held in memory."""
         from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -22,28 +34,24 @@ class ArchiveEmitter(Emitter):
                         archive.write(item, item.name)
         return destination
 
-    function = zip_files
-
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         files, dest = task.args[:2]
         sources = [
             f"({file!r}, {ctx.frame(file)})" if key(file) in ctx.frames else ctx.path(file)
             for file in filter(None, files.split(","))
         ]
-        ctx.add(ctx.call(self.function, ctx.path(dest), *sources))
+        ctx.add(ctx.call(self.zip_files, ctx.path(dest), *sources))
 
 
-class UnzipEmitter(Emitter):
+class Unzip(Translator[Task]):
     kinds = ("SPFUNZIP", "UNZIP")
 
     @staticmethod
-    def unzip(source, destination):
+    def unzip(source: Path, destination: Path) -> None:
         from zipfile import ZipFile
 
         with ZipFile(source) as archive:
             archive.extractall(destination)
 
-    function = unzip
-
-    def emit(self, task, ctx):
-        ctx.add(ctx.call(self.function, ctx.path(task.args[0]), ctx.path(task.args[1])))
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        ctx.add(ctx.call(self.unzip, ctx.path(task.args[0]), ctx.path(task.args[1])))

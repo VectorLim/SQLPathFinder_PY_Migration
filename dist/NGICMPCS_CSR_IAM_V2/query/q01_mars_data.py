@@ -59,8 +59,8 @@ WHERE
 
 
 @log_query("Step 01 [mars_data]")
-def query_mars_data(site) -> pd.DataFrame:
-    df = MarsReader(**creds()).read(site=site, query=SQL)
+def query_mars_data(site: str) -> pd.DataFrame:
+    df: pd.DataFrame = MarsReader(**creds()).read(site=site, query=SQL)
     pylog.icmpcslog().info(f"Step 01 [mars_data]: MARS returned ({len(df)} rows)")
     if not df.empty:
         df.columns = df.columns.str.lower()

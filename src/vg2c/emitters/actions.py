@@ -1,13 +1,15 @@
 import re
 from dataclasses import replace
 
-from ..workflow.model import Action, key, share, tables
-from .base import Emitter
-from .control import Conditional
+from ..source.spfsql import Task
+from ..workflow.model import Action, Stage, key, share, tables
+from .base import Translator
+from .context import WorkflowContext
+from .control import Conditional, Step
 from .expressions import text
 
 
-def _fields(query):
+def _fields(query: Task) -> dict[str, str]:
     """Only translate simple utility mappings. Never discard a row filter."""
     match = re.fullmatch(
         r"SELECT\s+(?:DISTINCT\s+)?(.*?)\s+FROM\s+\[?\w+\]?(?:\s+WHERE\s+1\s*=\s*1)?\s*;?",
@@ -25,7 +27,7 @@ def _fields(query):
     return fields
 
 
-def projection(stage):
+def projection(stage: Stage) -> Stage | Action:
     query = stage.query
     dest = query.output.lower()
     if dest == "spfmmstmp.csv":
@@ -38,7 +40,7 @@ def projection(stage):
     return Action(kind, source, _fields(query))
 
 
-def attach(action, task):
+def attach(action: Action, task: Task) -> bool:
     """Bind a matching file delivery to its action."""
     if action.kind == "MMS":
         if task.kind != "DELIVER" or key(task.args[0]) != "spfmmstmp.csv":
@@ -54,7 +56,7 @@ def attach(action, task):
     )
 
 
-def report_for(previous, task):
+def report_for(previous: Step | None, task: Task) -> Task | None:
     """Keep the email at its own source position, outside the AED switch."""
     if (
         task.kind != "HTML-REPORT"
@@ -69,7 +71,7 @@ def report_for(previous, task):
     return None
 
 
-def _mapped(value):
+def _mapped(value: str) -> str:
     if col := re.fullmatch(r"\[([^\]]+)\]", value):
         return f"source[{col[1].lower()!r}]"
     if re.fullmatch(r"'(?:''|[^'])*'", value):
@@ -79,10 +81,10 @@ def _mapped(value):
     raise ValueError(f"Unsupported workflow expression: {value}")
 
 
-class CsrEmitter(Emitter):
+class Csr(Translator[Action]):
     kinds = ("CSR",)
 
-    def emit(self, task, ctx):
+    def emit(self, task: Action, ctx: WorkflowContext) -> None:
         if ctx.plan.csr:
             raise ValueError("Multiple CSR specifications require separate action mappings")
         fields = task.fields
@@ -120,20 +122,20 @@ class CsrEmitter(Emitter):
         ctx.add(f"ops.process_csr(site, {lots}, {source}, cfg)")
 
 
-class MmsEmitter(Emitter):
+class Mms(Translator[Action]):
     kinds = ("MMS",)
 
-    def emit(self, task, ctx):
+    def emit(self, task: Action, ctx: WorkflowContext) -> None:
         if ctx.plan.mms:
             raise ValueError("Multiple MMS specifications require separate action mappings")
         ctx.plan.mms = {name: _mapped(value) for name, value in task.fields.items()}
         ctx.add(f"ops.process_mms(site, {ctx.frame(task.source)}, recipients, cfg)")
 
 
-class CsrReportEmitter(Emitter):
+class CsrReport(Translator[Task]):
     kinds = ("CSR-REPORT",)
 
-    def emit(self, task, ctx):
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
         [file] = task.args
         columns = task.options.get("COLUMNS", "")
         ctx.plan.report = dict(

@@ -8,13 +8,14 @@ from pathlib import Path
 import ecs_logging
 import structlog
 import yaml
+from structlog.typing import EventDict
 
 site_tz = UTC
 settings = yaml.safe_load(Path(__file__).with_name("datasyncx.yaml").read_text(encoding="utf-8"))
 level = settings.get("log_level", "INFO")
 
 
-def _site_context(_, __, event):
+def _site_context(_: object, __: str, event: EventDict) -> EventDict:
     event["@timestamp"] = datetime.now(site_tz).isoformat(timespec="seconds")
     event["site"] = os.getenv("SITE")
     return event
@@ -29,5 +30,5 @@ structlog.configure(
 )
 
 
-def icmpcslog():
-    return structlog.get_logger("soims")
+def icmpcslog() -> structlog.stdlib.BoundLogger:
+    return structlog.stdlib.get_logger("soims")

@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 
 import docker
 
@@ -10,11 +11,11 @@ RESULT_MARKER = "__RESULT__"
 
 
 class Function_import:
-    def __init__(self, facility: str):
+    def __init__(self, facility: str) -> None:
         self.facility = facility
         self.client = docker.from_env()
 
-    def _exec(self, code):
+    def _exec(self, code: str) -> dict[str, object]:
         # Keep credentials out of the command and use a private, disposable helper.
         env = {k: os.environ[k] for k in ("API_KEY", "API_CONFIG") if k in os.environ}
         program = (
@@ -35,13 +36,18 @@ class Function_import:
             working_dir="/app",
             remove=True,
         )
-        return json.loads(output.decode().rsplit(RESULT_MARKER, 1)[1])
+        result = json.loads(output.decode().rsplit(RESULT_MARKER, 1)[1])
+        if not isinstance(result, dict):
+            raise TypeError("Expected a mapping from the SOIMS helper")
+        return result
 
-    def import_remote_variable(self, module_name, variable_name):
+    def import_remote_variable(self, module_name: str, variable_name: str) -> dict[str, object]:
         return self._exec(f"import {module_name}\nresult = {module_name}.{variable_name}")
 
-    def import_remote_method(self, module_name, class_name, method_name):
-        def call(*args):
+    def import_remote_method(
+        self, module_name: str, class_name: str, method_name: str
+    ) -> Callable[..., dict[str, object]]:
+        def call(*args: object) -> dict[str, object]:
             return self._exec(
                 f"from {module_name} import {class_name}\n"
                 f"from config import MARS\n"

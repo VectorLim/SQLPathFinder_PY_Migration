@@ -5,21 +5,22 @@ import sys
 from . import convert_file
 
 
-def choose_file():
+def choose_file() -> str:
     import tkinter as tk
     from tkinter.filedialog import askopenfilename
 
     root = tk.Tk()
     root.withdraw()
     try:
-        return askopenfilename(
-            title="Choose a workflow", filetypes=[("SQLPathFinder", "*.vg2 *.txt")]
+        return (
+            askopenfilename(title="Choose a workflow", filetypes=[("SQLPathFinder", "*.vg2 *.txt")])
+            or ""
         )
     finally:
         root.destroy()
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description="Generate a standalone NG-ICMPCS SOIMS project.")
     cli.add_argument("input", nargs="?", help=".vg2 or exported .txt (opens picker if omitted)")
     cli.add_argument("-o", "--output-dir", help="Exact destination directory")

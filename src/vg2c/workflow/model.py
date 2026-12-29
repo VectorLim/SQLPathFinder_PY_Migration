@@ -2,6 +2,7 @@
 
 import keyword
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
@@ -19,17 +20,17 @@ SHARES = {
 }
 
 
-def identifier(value):
+def identifier(value: str) -> str:
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
     name = re.sub("[^A-Za-z0-9]+", "_", value).strip("_").lower() or "workflow"
     return "step_" + name if name[0].isdigit() or keyword.iskeyword(name) else name
 
 
-def key(path):
+def key(path: str) -> str:
     return str(PureWindowsPath(path)).lower()
 
 
-def share(path):
+def share(path: str) -> tuple[str, str]:
     path = path.replace("\\", "/")
     for marker, variable in SHARES.items():
         match = re.search(rf"(?:/{marker}|<<<{variable}>>>)(?:/|$)", path, re.I)
@@ -43,7 +44,7 @@ def share(path):
     return "", path
 
 
-def tables(task):
+def tables(task: Task) -> Iterator[tuple[str, str]]:
     for source in task.options.get("TABLE", "").split(","):
         if source.strip():
             file, _, alias = source.strip().rpartition(":")
@@ -58,7 +59,7 @@ class Stage:
     name: str = ""
 
     @property
-    def output(self):
+    def output(self) -> str:
         return self.query.output
 
 
@@ -69,7 +70,10 @@ class Action:
     fields: dict[str, str]
 
 
-def merge_keys(task):
+JoinKeys = tuple[str, str, list[tuple[str, ...]]]
+
+
+def merge_keys(task: Task) -> JoinKeys | None:
     """Only replace a projection over a single equijoin, never filtered business SQL."""
     sql = task.body
     if (

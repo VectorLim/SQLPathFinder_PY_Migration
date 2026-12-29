@@ -1,8 +1,8 @@
 # {{ name }}
 
 SOIMS v1.5 runs one SITE per deployment. Review the following steps in execution order.
-{% for module, function, label in stages %}
-- [`{{ function }}`](query/{{ module }}.py) — {{ label }}
+{% for module, entrypoint, label in stages %}
+- [`{{ entrypoint }}`](query/{{ module }}.py) — {{ label }}
 {% else %}
 - This workflow consists of utilities in `main.py`.
 {% endfor %}

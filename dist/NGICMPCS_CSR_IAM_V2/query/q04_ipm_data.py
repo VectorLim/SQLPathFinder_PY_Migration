@@ -74,6 +74,6 @@ WHERE
 
 
 @log_query("Step 04 [ipm_data]")
-def query_ipm_data(parmi_ipm_raw) -> pd.DataFrame:
+def query_ipm_data(parmi_ipm_raw: pd.DataFrame) -> pd.DataFrame:
     df = run_sqlite(SQL, setup=SETUP, parmi_ipm_raw=parmi_ipm_raw)
     return df

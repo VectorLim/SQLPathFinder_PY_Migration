@@ -9,11 +9,11 @@ from query import log_query
 {% endfor %}
 
 {% if mongo %}
-def _read_mongo(sql):
+def _read_mongo(sql: str) -> pd.DataFrame:
     raise NotImplementedError("Port the Mongo extraction before running")
 {% endif %}
 
 @log_query({{ step|repr }})
-def {{ function }}({{ params|join(", ") }}) -> pd.DataFrame:
+def {{ entrypoint }}({{ params|join(", ") }}) -> pd.DataFrame:
 {{ body|indent(4, true) }}
     return {{ result }}

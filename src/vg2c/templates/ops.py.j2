@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import os
-{% if history or mail or mms %}from pathlib import Path
+from typing import Any
+{% if history or mail or mms or sources %}from pathlib import Path
 {% endif %}
 {% if history %}from tempfile import NamedTemporaryFile
 {% endif %}
@@ -11,6 +14,11 @@ from datasyncx.utils.send_mail import send_msg
 {% if mail %}import yaml
 {% endif %}
 {% if history or mms %}import pandas as pd
+{% elif csr or report or "pd.DataFrame" in sources|join %}
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pandas as pd
 {% endif %}
 {% if csr or report or history or mms %}import pylog
 
@@ -24,23 +32,26 @@ def get_env_mode() -> str:
     return mode
 
 
-def load_site_var(name):
+def load_site_var(name: str) -> dict[str, Any]:
     if get_env_mode() == "production":
         import config
 
-        return getattr(config, name)
+        values: dict[str, Any] = getattr(config, name)
+        return values
     from function import Function_import
 
-    return Function_import(facility=os.environ["SITE"].strip()).import_remote_variable("config", name)
+    helper = Function_import(facility=os.environ["SITE"].strip())
+    return helper.import_remote_variable("config", name)
 
 {% if mail %}
-def load_recipients(site_dir):
+def load_recipients(site_dir: Path) -> list[str]:
     addresses = (site_dir / "CONFIG/email_list.txt").read_text(encoding="utf-8-sig")
     recipients = addresses.replace(",", " ").replace(";", " ").split()
     if recipients:
         return recipients
     settings = Path(__file__).with_name("datasyncx.yaml").read_text(encoding="utf-8")
-    return yaml.safe_load(settings)["email_receivers"]
+    fallback: list[str] = yaml.safe_load(settings)["email_receivers"]
+    return fallback
 {% endif %}
 {% include "partials/history.py.j2" -%}
 {% include "partials/csr.py.j2" -%}

@@ -1,10 +1,3 @@
-def get_site() -> str:
-    site = os.getenv("SITE", "").strip()
-    if not site:
-        raise RuntimeError("Environment variable SITE is not set")
-    return site
-
-
 def get_base_path(site: str, env_mode: str) -> Path:
     if env_mode == "production":
         return Path(ICMPCS_MOUNT)

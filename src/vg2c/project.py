@@ -1,6 +1,7 @@
 """Convert a native workflow or an exported SPFSQL file into a SOIMS project."""
 
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,7 +12,9 @@ from .workflow.model import identifier
 from .workflow.reader import normalize
 
 
-def convert_file(input_path, output_dir=None, script_name=None) -> Path:
+def convert_file(
+    input_path: str | Path, output_dir: str | Path | None = None, script_name: str | None = None
+) -> Path:
     source = Path(input_path).resolve(strict=True)
     name = identifier(script_name or source.stem).upper()
     if not name.startswith("NGICMPCS_"):
@@ -28,7 +31,7 @@ def convert_file(input_path, output_dir=None, script_name=None) -> Path:
 
 
 @contextmanager
-def destination(target: Path):
+def destination(target: Path) -> Iterator[Path]:
     """Publish only after generation and validation succeed."""
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:

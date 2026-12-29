@@ -4,7 +4,7 @@ from query import log_query
 
 
 @log_query("Step 03 [parmi_ipm_raw]")
-def query_parmi_ipm_raw(mars_data, aries_data) -> pd.DataFrame:
+def query_parmi_ipm_raw(mars_data: pd.DataFrame, aries_data: pd.DataFrame) -> pd.DataFrame:
     if mars_data.empty or aries_data.empty:
         return mars_data.drop_duplicates()
     df = pd.merge(

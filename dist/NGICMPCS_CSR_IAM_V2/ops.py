@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import os
 from datetime import datetime
 from html import escape
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 
 import pandas as pd
 import pylog
@@ -19,25 +22,26 @@ def get_env_mode() -> str:
     return mode
 
 
-def load_site_var(name):
+def load_site_var(name: str) -> dict[str, Any]:
     if get_env_mode() == "production":
         import config
 
-        return getattr(config, name)
+        values: dict[str, Any] = getattr(config, name)
+        return values
     from function import Function_import
 
-    return Function_import(facility=os.environ["SITE"].strip()).import_remote_variable(
-        "config", name
-    )
+    helper = Function_import(facility=os.environ["SITE"].strip())
+    return helper.import_remote_variable("config", name)
 
 
-def load_recipients(site_dir):
+def load_recipients(site_dir: Path) -> list[str]:
     addresses = (site_dir / "CONFIG/email_list.txt").read_text(encoding="utf-8-sig")
     recipients = addresses.replace(",", " ").replace(";", " ").split()
     if recipients:
         return recipients
     settings = Path(__file__).with_name("datasyncx.yaml").read_text(encoding="utf-8")
-    return yaml.safe_load(settings)["email_receivers"]
+    fallback: list[str] = yaml.safe_load(settings)["email_receivers"]
+    return fallback
 
 
 def read_history(hist_path: Path) -> pd.DataFrame:
@@ -66,13 +70,14 @@ def update_history(
         os.replace(temp.name, hist_path)
     finally:
         Path(temp.name).unlink(missing_ok=True)
-    logger.info(
-        f"HIST.txt: appended {len(combined) - len(previous)} new lots; total={len(combined)}"
-    )
+    added = len(combined) - len(previous)
+    logger.info(f"HIST.txt: appended {added} new lots; total={len(combined)}")
     return combined
 
 
-def process_csr(site, lots_df, ipm_df, cfg):
+def process_csr(
+    site: str, lots_df: pd.DataFrame, ipm_df: pd.DataFrame, cfg: dict[str, str]
+) -> None:
     if cfg.get("dCSR") == "Y" and cfg.get("dATTB") == "Y":
         lots = lots_df["Lot_NCORisk"].drop_duplicates()
         logger.info(f"AED lot_contain enabled for {len(lots)} candidates")
@@ -99,41 +104,20 @@ def process_csr(site, lots_df, ipm_df, cfg):
         logger.info("AED action disabled: dCSR and dATTB must both be Y")
 
 
-def send_csr_report(ipm_df, recipients, cfg):
+def send_csr_report(ipm_df: pd.DataFrame, recipients: list[str], cfg: dict[str, str]) -> None:
     title = "CWF_MLINCO_LOTHOLD"
     intro = "Lot on hold due to suspected MLI NCO. Lot will need to go through 100% XRAY (2846)"
     report = ipm_df.rename(columns=str.lower)
 
-    report = report[
-        [
-            "facility",
-            "operation",
-            "tool_entity",
-            "primary_entity",
-            "processing_end_date",
-            "lot",
-            "prodgroup3",
-            "product",
-            "visual_id",
-            "ws_loss_code",
-            "media_in_x",
-            "media_in_y",
-            "height",
-            "patch_lift_roi1",
-            "patch_lift_roi2",
-            "patch_lift_roi3",
-            "patch_lift_roi4",
-            "patch_lift_roi5",
-            "patch_lift_roi6",
-            "patch_lift_roi7",
-            "patch_lift_roi8",
-            "patch_lift_roi_max",
-            "lot_1",
-            "patch_sli",
-            "interposer_sli",
-            "nco_risk",
-        ]
-    ]
+    columns = (
+        "facility,operation,tool_entity,primary_entity,processing_end_date,"
+        "lot,prodgroup3,product,visual_id,ws_loss_code,"
+        "media_in_x,media_in_y,height,patch_lift_roi1,patch_lift_roi2,"
+        "patch_lift_roi3,patch_lift_roi4,patch_lift_roi5,patch_lift_roi6,patch_lift_roi7,"
+        "patch_lift_roi8,patch_lift_roi_max,lot_1,patch_sli,interposer_sli,"
+        "nco_risk"
+    )
+    report = report[columns.split(",")]
 
     summary = "<br>".join(
         f"{escape(k)}: {escape(cfg[k])}" for k in ("dCSR", "dMWF", "dATTB", "dMST") if k in cfg
@@ -146,7 +130,9 @@ def send_csr_report(ipm_df, recipients, cfg):
     logger.info(f"CSR HTML report sent to {len(recipients)} recipients")
 
 
-def process_mms(site, source, recipients, cfg):
+def process_mms(
+    site: str, source: pd.DataFrame, recipients: list[str], cfg: dict[str, str]
+) -> None:
     if cfg.get("dMWF") != "Y":
         logger.info("dMWF=N: skipping MMS workflow submission")
         return

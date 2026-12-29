@@ -2,14 +2,29 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TypedDict
+
+Operation = Callable[..., object]
+
+
+class CsrSpec(TypedDict):
+    lot: str
+    method: str
+    params: list[str]
+
+
+class ReportSpec(TypedDict):
+    title: str
+    intro: str
+    columns: list[str]
 
 
 @dataclass
 class QueryModule:
     module: str
-    function: str
+    entrypoint: str
     engine: str
-    template: dict
+    template: dict[str, object]
 
 
 @dataclass
@@ -17,7 +32,7 @@ class ProjectPlan:
     workflow: str = ""
     queries: list[QueryModule] = field(default_factory=list)
     imports: set[str] = field(default_factory=set)
-    operations: dict[str, Callable] = field(default_factory=dict)
+    operations: dict[str, Operation] = field(default_factory=dict)
     assets: dict[str, str] = field(default_factory=dict)
     stubs: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
@@ -26,6 +41,6 @@ class ProjectPlan:
     mail: bool = False
     files: bool = False
     candidates: str | None = None
-    csr: dict | None = None
-    mms: dict | None = None
-    report: dict | None = None
+    csr: CsrSpec | None = None
+    mms: dict[str, str] | None = None
+    report: ReportSpec | None = None

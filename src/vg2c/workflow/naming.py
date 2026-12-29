@@ -4,12 +4,13 @@ import fnmatch
 import re
 from pathlib import PureWindowsPath
 
+from ..emitters.control import Step
 from .model import Action, Stage, identifier, key
 
 RESERVED = set("site cfg work ops pd os query history creds sql_in_list".split())
 
 
-def name_stages(steps, names):
+def name_stages(steps: list[Step], names: dict[str, str]) -> None:
     used = RESERVED.copy()
     csr_sources = {key(s.source) for s in steps if isinstance(s, Action) and s.kind == "CSR"}
     patterns = [(re.sub(r"<<<.*?>>>", "*", k), v) for k, v in names.items() if "<<<" in k]

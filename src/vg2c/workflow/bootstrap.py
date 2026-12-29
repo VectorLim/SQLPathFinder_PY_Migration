@@ -1,9 +1,12 @@
 """SOIMS supplies site configuration and the VF_CE invocation log."""
 
+from collections.abc import Iterator
+
+from ..source.spfsql import Task
 from .model import key
 
 
-def business_tasks(tasks):
+def business_tasks(tasks: list[Task]) -> Iterator[Task]:
     config_loops = [
         index
         for index, task in enumerate(tasks)
