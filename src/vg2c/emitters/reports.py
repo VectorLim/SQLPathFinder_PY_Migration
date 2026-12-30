@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..source.spfsql import Task
-from .archive import Archive
-from .base import Translator
-from .context import WorkflowContext
-from .expressions import text
+from ..context import WorkflowContext, text
+from ..source import Task
+from . import Translator
+from .files import Archive
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -66,39 +64,6 @@ class Report(Translator[Task]):
         tables = "".join(frame.to_html(index=False) for frame in frames)
         return str(template.render(title=title, intro=intro, tables=tables))
 
-    @staticmethod
-    def report(task: Task, reports: list[tuple[str, str]]) -> Task | None:
-        """Collect HTML input blocks until the layout or run that consumes them."""
-        fields: dict[str, str] = {}
-        for name, value in re.findall(r"(?m)^:([\w-]+):(.*)", task.body):
-            fields.setdefault(name.upper(), value.strip())
-        src = re.search(r"(?im)^INPUT-FILE<\\+>([^<\r\n]+)", task.body)
-        if src:
-            match = re.search(r"(?im)^COLUMN-DATA(.+)$", task.body)
-            selected = re.split(r"<\\+>", match[1])[2:] if match else []
-            reports.append((src[1], ",".join(filter(None, selected))))
-        if task.kind == "HTML-RPLOT":
-            return task
-        run = task.kind == "HTML-RUN" and src and task.options.get("CSV")
-        if not (task.kind == "HTML-LAYOUT" or fields.get("FILE") or run):
-            return None
-        dest = fields.get("FILE") or task.output
-        files = [file for file, _ in reports]
-        columns = reports[0][1] if len(reports) == 1 else ""
-        reports.clear()
-        if dest.lower() == "revision.htm":
-            return None
-        title = fields.get("TITLE") or "Report"
-        paragraph = re.search(r"(?im)^<p\b[^>]*>([^\r\n]+)", task.body)
-        intro = re.sub(r"<[^>]+>", "", paragraph[1]) if paragraph else ""
-        options = {
-            "CSV": dest,
-            "OUTLOOK": task.options.get("OUTLOOK", ""),
-            "EM-A": fields.get("EM-A", ""),
-            "COLUMNS": columns,
-        }
-        return Task(options, intro, "HTML-REPORT", files, name=title)
-
     def emit(self, task: Task, ctx: WorkflowContext) -> None:
         files = task.args or list(ctx.frames)[-1:]
         html = ctx.call(self.html_report, text(task.name), text(task.body), *map(ctx.frame, files))
@@ -107,3 +72,15 @@ class Report(Translator[Task]):
         else:
             path = ctx.path(task.output or "report.html")
             ctx.add(f"({path}).write_text({html}, encoding='utf-8')")
+
+
+class CsrReport(Translator[Task]):
+    kinds = ("CSR-REPORT",)
+
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        [file] = task.args
+        columns = task.options.get("COLUMNS", "")
+        ctx.plan.report = dict(
+            title=task.name, intro=task.body, columns=columns.lower().split(",") if columns else []
+        )
+        ctx.add(f"ops.send_csr_report({ctx.frame(file)}, recipients, cfg)")

@@ -2,18 +2,17 @@
 
 import ast
 
-from ..plan import ProjectPlan
-from ..workflow.model import key
 from .context import WorkflowContext
-from .control import Step
-from .registry import DEFAULT, Registry
+from .emitters.registry import DEFAULT, Registry
+from .plan import ProjectPlan
+from .workflow.model import Step
 
 
 def plan_workflow(steps: list[Step], registry: Registry = DEFAULT) -> ProjectPlan:
     ctx = WorkflowContext(registry)
     ctx.emit_all(steps)
     plan = ctx.plan
-    if ctx.candidate_file and key(ctx.candidate_file) in ctx.frames:
+    if ctx.candidate_file and ctx.candidate_file in ctx.frames:
         plan.candidates = ctx.frame(ctx.candidate_file)
 
     tree = ast.parse("\n".join(ctx.lines))

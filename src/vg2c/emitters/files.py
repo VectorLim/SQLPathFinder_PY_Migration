@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import fnmatch
-from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
-from ..source.spfsql import Task
-from ..workflow.model import key
-from .base import Translator
-from .context import WorkflowContext
-from .control import Conditional
-from .expressions import text
+from ..context import WorkflowContext, text
+from ..source import Task
+from . import Translator
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -48,7 +43,12 @@ class Copy(Translator[Task]):
             and bool(PureWindowsPath(dest).suffix)
             and not any(ch in pattern for ch in "*?,")
         )
-        if not exact and folder == "." and "/MOV" in args and (matches := ctx.matching(pattern)):
+        if (
+            not exact
+            and folder == "."
+            and "/MOV" in args
+            and (matches := ctx.frames.matching(pattern))
+        ):
             for result in matches:
                 ctx.add(
                     ctx.call(Deliver.deliver, target, text(result.file), ctx.frame(result.file))
@@ -78,41 +78,6 @@ class Deliver(Translator[Task]):
         if columns is not None:
             frame = frame.reindex(columns=columns.split(",")).drop_duplicates()
         frame.to_csv(destination / filename, index=False)
-
-    @staticmethod
-    def deliveries(tasks: list[Task]) -> Iterator[Task]:
-        """Replace the MMS header, append, rename and move sequence with one CSV write."""
-        i = 0
-        while i < len(tasks):
-            group = tasks[i : i + 6]
-            if [t.kind for t in group] == [
-                "WRITE-FILE",
-                "QUERY",
-                "SMARTAPPEND",
-                "SPFRENAME",
-                "SPFDELETE",
-                "ROBOCOPY",
-            ]:
-                header, query, append, rename, delete, copy = group
-                if (
-                    key(header.output) == "spfheaderfile.csv"
-                    and list(map(key, append.args[:2])) == [key(header.output), key(query.output)]
-                    and key(rename.args[0]) == key(header.output)
-                    and key(delete.args[0]) == key(query.output)
-                    and fnmatch.fnmatchcase(rename.args[1], copy.args[0])
-                    and "/MOV" in copy.args
-                ):
-                    yield query
-                    yield Task(
-                        {},
-                        header.body.strip(),
-                        "DELIVER",
-                        [query.output, rename.args[1], copy.args[2]],
-                    )
-                    i += 6
-                    continue
-            yield tasks[i]
-            i += 1
 
     def emit(self, task: Task, ctx: WorkflowContext) -> None:
         file, name, dest = task.args[:3]
@@ -171,29 +136,54 @@ class Append(Translator[Task]):
         combined.to_csv(path, index=False)
         return combined
 
-    @staticmethod
-    def history_update(block: Conditional) -> Task | None:
-        test = block.test
-        if block.otherwise is not None or key(test.row_file or "") != "histerror.txt":
-            return None
-        if block.second or (test.operator, test.right) != ("<=", "0"):
-            return None
-        match block.body:
-            case [
-                Task(kind="SMARTAPPEND", args=[old, _, *_]) as append,
-                Task(kind="SPFRENAME", args=[source, target, *_]),
-                Task(kind="ROBOCOPY", args=[file, _, dest, *_]),
-            ] if (
-                key(old) == key(source) == "hist.csv"
-                and key(target) == key(file) == "hist.txt"
-                and "IREPOP" in dest.upper()
-            ):
-                return append
-        return None
-
     def emit(self, task: Task, ctx: WorkflowContext) -> None:
         old, new = map(ctx.frame, task.args[:2])
         if old == "history_df":
             ctx.add(f"history_df = ops.update_history(hist_path, history_df, {new})")
         else:
             ctx.add(ctx.call(self.smart_append, ctx.path(task.args[0]), old, new))
+
+
+class Archive(Translator[Task]):
+    kinds = ("SPFZIP", "ZIP")
+
+    @staticmethod
+    def zip_files(
+        destination: Path, *sources: Path | tuple[str, pd.DataFrame], exact: bool = False
+    ) -> Path:
+        """Accept path patterns or (archive name, DataFrame) pairs held in memory."""
+        from zipfile import ZIP_DEFLATED, ZipFile
+
+        with ZipFile(destination, "w", ZIP_DEFLATED) as archive:
+            for source in sources:
+                if isinstance(source, tuple):
+                    name, frame = source
+                    archive.writestr(name, frame.to_csv(index=False))
+                elif exact:
+                    archive.write(source, source.name)
+                else:
+                    for item in source.parent.glob(source.name):
+                        archive.write(item, item.name)
+        return destination
+
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        files, dest = task.args[:2]
+        sources = [
+            f"({file!r}, {ctx.frame(file)})" if file in ctx.frames else ctx.path(file)
+            for file in filter(None, files.split(","))
+        ]
+        ctx.add(ctx.call(self.zip_files, ctx.path(dest), *sources))
+
+
+class Unzip(Translator[Task]):
+    kinds = ("SPFUNZIP", "UNZIP")
+
+    @staticmethod
+    def unzip(source: Path, destination: Path) -> None:
+        from zipfile import ZipFile
+
+        with ZipFile(source) as archive:
+            archive.extractall(destination)
+
+    def emit(self, task: Task, ctx: WorkflowContext) -> None:
+        ctx.add(ctx.call(self.unzip, ctx.path(task.args[0]), ctx.path(task.args[1])))

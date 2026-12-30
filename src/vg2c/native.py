@@ -6,8 +6,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .text import read_text
-
 
 def step_names(text: str) -> dict[str, str]:
     """Match enabled calls to their embedded output, independent of definition order."""
@@ -41,7 +39,7 @@ def executable() -> Path:
     return exe
 
 
-def transcribe(source: Path) -> str:
+def transcribe(source: Path) -> bytes:
     exe = executable()
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "workflow.txt"
@@ -54,4 +52,4 @@ def transcribe(source: Path) -> str:
         )
         if not output.is_file() or not output.stat().st_size:
             raise ValueError("SQLPathFinder did not produce a nonempty /SPFSQL export")
-        return read_text(output)
+        return output.read_bytes()

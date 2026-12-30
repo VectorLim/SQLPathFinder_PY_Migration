@@ -1,8 +1,10 @@
-"""Read the line-oriented SPFSQL interchange format without evaluating its contents."""
+"""Decode native exports and text files into a single SPFSQL task stream."""
 
 import re
 from dataclasses import dataclass
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
+
+from .native import step_names, transcribe
 
 
 @dataclass
@@ -88,3 +90,22 @@ def parse_block(options: str, body: str, number: int) -> Task | None:
     else:
         return None
     return Task(opts, body, kind, args)
+
+
+def decode(data: bytes) -> str:
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252")
+
+
+def load(source: Path) -> tuple[list[Task], dict[str, str]]:
+    match source.suffix.lower():
+        case ".vg2":
+            return parse(decode(transcribe(source))), step_names(decode(source.read_bytes()))
+        case ".txt":
+            return parse(decode(source.read_bytes())), {}
+        case _:
+            raise ValueError("Choose a .vg2 or exported .txt file")

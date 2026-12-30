@@ -1,74 +1,8 @@
 import re
-from dataclasses import replace
 
-from ..source.spfsql import Task
-from ..workflow.model import Action, Stage, key, share, tables
-from .base import Translator
-from .context import WorkflowContext
-from .control import Conditional, Step
-from .expressions import text
-
-
-def _fields(query: Task) -> dict[str, str]:
-    """Only translate simple utility mappings. Never discard a row filter."""
-    match = re.fullmatch(
-        r"SELECT\s+(?:DISTINCT\s+)?(.*?)\s+FROM\s+\[?\w+\]?(?:\s+WHERE\s+1\s*=\s*1)?\s*;?",
-        query.body.strip(),
-        re.I | re.S,
-    )
-    if not match:
-        raise ValueError(f"Unsupported workflow projection or filter: {query.output}")
-    fields = {}
-    for part in re.split(r"(?i)(?<=\])\s*,\s*", match[1]):
-        item = re.fullmatch(r"(.+?)\s+AS\s+\[(\w+)\]", part.strip(), re.I)
-        if not item:
-            raise ValueError(f"Unsupported mapping for {query.output}: {part}")
-        fields[item[2].upper()] = item[1]
-    return fields
-
-
-def projection(stage: Stage) -> Stage | Action:
-    query = stage.query
-    dest = query.output.lower()
-    if dest == "spfmmstmp.csv":
-        kind = "MMS"
-    elif dest.startswith("result_") and re.search(r"\[(HOLD_LOT|AUTO_CONTAIN)\]", query.body, re.I):
-        kind = "CSR"
-    else:
-        return stage
-    [(source, _)] = tables(query)
-    return Action(kind, source, _fields(query))
-
-
-def attach(action: Action, task: Task) -> bool:
-    """Bind a matching file delivery to its action."""
-    if action.kind == "MMS":
-        if task.kind != "DELIVER" or key(task.args[0]) != "spfmmstmp.csv":
-            return False
-        action.fields = {
-            name: action.fields.get(name.upper(), "''") for name in task.body.split(",")
-        }
-        return True
-    return (
-        task.kind == "ROBOCOPY"
-        and task.args[0].lower().startswith("result_")
-        and share(task.args[2])[0] == "CSRPATH"
-    )
-
-
-def report_for(previous: Step | None, task: Task) -> Task | None:
-    """Keep the email at its own source position, outside the AED switch."""
-    if (
-        task.kind != "HTML-REPORT"
-        or not task.output.upper().startswith("EMAIL:")
-        or len(task.args) != 1
-    ):
-        return None
-    if isinstance(previous, Conditional) and len(previous.body) == 1 and previous.otherwise is None:
-        previous = previous.body[0]
-    if isinstance(previous, Action) and previous.kind == "CSR":
-        return replace(task, kind="CSR-REPORT")
-    return None
+from ..context import WorkflowContext, text
+from ..workflow.model import Action
+from . import Translator
 
 
 def _mapped(value: str) -> str:
@@ -108,7 +42,7 @@ class Csr(Translator[Action]):
             raise ValueError("CSR action parameters must be constants or configuration values")
         lots = ctx.frame(task.source)
         ctx.candidate_file = task.source
-        result = ctx.frames.get(key(task.source))
+        result = ctx.frames.get(task.source)
         source = ctx.frame(result.source) if result and result.source else lots
         ctx.plan.csr = dict(
             lot=lot[1:-1],
@@ -130,15 +64,3 @@ class Mms(Translator[Action]):
             raise ValueError("Multiple MMS specifications require separate action mappings")
         ctx.plan.mms = {name: _mapped(value) for name, value in task.fields.items()}
         ctx.add(f"ops.process_mms(site, {ctx.frame(task.source)}, recipients, cfg)")
-
-
-class CsrReport(Translator[Task]):
-    kinds = ("CSR-REPORT",)
-
-    def emit(self, task: Task, ctx: WorkflowContext) -> None:
-        [file] = task.args
-        columns = task.options.get("COLUMNS", "")
-        ctx.plan.report = dict(
-            title=task.name, intro=task.body, columns=columns.lower().split(",") if columns else []
-        )
-        ctx.add(f"ops.send_csr_report({ctx.frame(file)}, recipients, cfg)")

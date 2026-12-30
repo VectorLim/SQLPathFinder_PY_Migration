@@ -14,12 +14,15 @@ def verify(python, wheel):
         for member in (
             "emitters/files.py",
             "emitters/control.py",
-            "generator/renderer.py",
+            "generator.py",
+            "source.py",
+            "sql.py",
+            "workflow/patterns.py",
             "templates/partials/report.py.j2",
         ):
             assert f"vg2c/{member}" in archive.namelist()
-        assert "vg2c/generator/ops_catalog.py" not in archive.namelist()
-        assert "vg2c/generator.py" not in archive.namelist()
+        for folder in ("generator", "source", "queries"):
+            assert not any(name.startswith(f"vg2c/{folder}/") for name in archive.namelist())
         assert "vg2c/templates/ops.py.j2" in archive.namelist()
         assert "vg2c/templates/query_init.py" in archive.namelist()
         assert "vg2c/templates/aed.py" not in archive.namelist()

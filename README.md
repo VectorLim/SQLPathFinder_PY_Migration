@@ -37,12 +37,13 @@ See the [generated CSR example](dist/NGICMPCS_CSR_IAM_V2/main.py) and its [five 
 
 ## Translation pipeline
 
-`src/vg2c/project.py` coordinates four stages. Only the last stage writes to the output directory.
+Follow `convert_file()` in `src/vg2c/project.py` for the full conversion. It checks the destination, then passes each stage's result to the next.
 
-1. **Read the source.** `source/` obtains an SPFSQL export from native VG2 or reads a TXT export. Both use the same parser.
-2. **Read the workflow.** `workflow/reader.py` traverses the source once and keeps row references local to each branch. In `emitters/control.py`, `Conditional` parses comparisons, pairs IF and ELSE bodies and emits their Python. `Loop` owns macro boundaries and iteration. Invalid nesting stops conversion. The SOIMS adapter supplies site setup and the run log. The recognized history transaction becomes one atomic update.
-3. **Plan the Python project.** `emitters/planner.py` walks the blocks in source order. The registry selects a translator for each node. `queries/` prepares the SQL, input bindings and Python for one numbered module per business query. The resulting `ProjectPlan` contains the workflow, query modules, runtime helpers and deployment assets.
-4. **Render and validate.** `generator/scaffold.py` copies static files, `generator/renderer.py` fills the templates and `generator/validate.py` checks Python syntax and runs Ruff. The converter publishes the staging directory only after these checks succeed.
+1. **Load** — `source.py` decodes a TXT file or the bytes exported by `native.py`. Both paths use the same SPFSQL parser and return tasks plus any embedded query names.
+2. **Normalize** — `workflow/reader.py` pairs IF/ELSE and macro boundaries, keeps row bindings local to each branch and assigns query names. `workflow/patterns.py` recognizes command sequences such as MMS delivery and atomic history updates. The result is an ordered tree of steps defined in `workflow/model.py`. This stage has no dependency on emitters.
+3. **Plan** — `planner.py` walks the steps through `emitters/registry.py`. Control emitters visit nested steps in order. `context.py` collects statements and runtime helpers, and its `FrameStore` tracks filenames and branch visibility. `emitters/query.py` builds each query module using the SQL transformations in `sql.py`. The planner checks which Python names are read before finalizing the `ProjectPlan` in `plan.py`.
+4. **Generate** — `generator.py` copies the scaffold, renders templates, checks Python syntax and runs Ruff in a temporary directory. It consumes only the plan and project name.
+5. **Publish** — `project.py` renames the staged directory into place after all checks pass.
 
 ### Reading the CSR example
 
@@ -50,9 +51,11 @@ The raw-data check encloses screening and history deduplication. A skipped query
 
 ### Adding a utility
 
-1. Choose a module under `emitters/`. Define the typed runtime function as a static method on its translator and keep runtime imports inside that method. See `emitters/archive.py` for an example.
+1. Choose a module under `emitters/`. Define the typed runtime function as a static method on its translator and keep runtime imports inside that method. See `Archive` in `emitters/files.py` for an example.
 2. Subclass `Translator[Task]`, declare the accepted command aliases in `kinds`, and implement `emit(task, ctx)`. Use `ctx.frame` for DataFrames, `ctx.path` for translated paths, and `ctx.add(ctx.call(self.copy_files, ...))` to include a helper once and emit its call.
 3. Add the translator to `emitters/registry.py`. Duplicate aliases are rejected. Add an offline conversion test covering the generated call and its runtime effect.
+
+A single command needs only a translator and a registry entry. For a sequence of commands, recognize the sequence in `workflow/patterns.py` and test its position in the normalized workflow. Register structured nodes by type and commands by alias. Unknown raw commands produce inert legacy stubs. In particular, `RUN-LOOP` and `END-LOOP` do not repeat their enclosed steps. Review these workflows before deployment.
 
 ### What gets copied into the generated project
 

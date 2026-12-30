@@ -1,10 +1,45 @@
 """Simplify SQL layers and select the remote reader."""
 
+from __future__ import annotations
+
 import re
 import sqlite3
 import textwrap
+from collections.abc import Callable
 
-from ..source.spfsql import Task
+from .source import Task
+
+CSV_LIST = re.compile(
+    r'SQL_Get_CSV_List\(\s*"([^"]+)"\s*,\s*"?([^",]+?)"?\s*,\s*"([^"]+)"\s*\)', re.I
+)
+CROSS = re.compile(r"CrossTab->\[\[(\w+),\d+;:[YN]\]\]", re.I)
+JoinKeys = tuple[str, str, list[tuple[str, ...]]]
+
+
+def merge_keys(task: Task) -> JoinKeys | None:
+    """Only replace a projection over a single equijoin, never filtered business SQL."""
+    sql = task.body
+    if (
+        not task.sqlite
+        or not CROSS.search(sql)
+        or re.search(r"\b(WHERE|GROUP BY|UNION|CASE|HAVING|ORDER BY|LIMIT)\b", sql, re.I)
+    ):
+        return None
+    match = re.search(
+        r"FROM\s+\[([^\]]+)\]\s+(\w+)\s+LEFT(?: OUTER)? JOIN\s+\[([^\]]+)\]\s+(\w+)\s+ON\s+(.+)",
+        sql,
+        re.I | re.S,
+    )
+    if not match or len(re.findall(r"\bJOIN\b", sql, re.I)) != 1:
+        return None
+    a, b = match[2], match[4]
+    pairs = []
+    for condition in re.split(r"\s+AND\s+", match[5].strip().rstrip(";"), flags=re.I):
+        pair = re.fullmatch(rf"{a}\.\[(\w+)\]\s*=\s*{b}\.\[(\w+)\]", condition.strip(), re.I)
+        if not pair:
+            return None
+        pairs.append((pair[1].lower(), pair[2].lower()))
+    return match[1].lower(), match[3].lower(), list(zip(*pairs, strict=True))
 
 
 def split_sql(sql: str) -> tuple[str, str]:
@@ -180,3 +215,33 @@ def remote(
             changes.append(f"sql = sql.replace('{{schema}}', load_site_var({node!r})[site])")
     arg = f"database={node!r}, " if reader == "OracleReader" else ""
     return _oracle(sql), f"{reader}({arg}**creds()).read(site=site, query={{sql}})"
+
+
+def expand_pivots(
+    sql: str,
+    pivots: dict[str, str],
+    source: Callable[[str], str],
+    changes: list[str],
+    inputs: dict[str, str],
+) -> str:
+    for marker in CROSS.finditer(sql):
+        alias = marker[1].lower()
+        if alias not in pivots:
+            raise ValueError(f"Missing crosstab definition for {alias}")
+        frame = source(pivots[alias])
+        token = "{columns_" + alias + "}"
+        sql = sql.replace(marker[0], token)
+        changes.extend(
+            [
+                f"columns = {frame}.columns["
+                f"{frame}.attrs.get('index_size', len({frame}.columns)):]",
+                f"""projection = ', '.join('{alias}."' + """
+                """col.replace('"', '""') + '"' for col in columns)""",
+                f"sql = sql.replace({token!r}, projection or 'NULL')",
+            ]
+        )
+    for alias, frame in list(inputs.items()):
+        if re.search(r"_(a\d+|sql)_\d+$", alias):
+            sql = re.sub(re.escape("[" + alias + "]"), f"[{frame}]", sql, flags=re.I)
+            inputs[frame] = inputs.pop(alias)
+    return sql

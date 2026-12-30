@@ -5,8 +5,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .emitters.planner import plan_workflow
 from .generator import generate
+from .planner import plan_workflow
 from .source import load
 from .workflow.model import identifier
 from .workflow.reader import normalize

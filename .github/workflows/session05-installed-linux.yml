@@ -4,6 +4,7 @@ on:
     branches:
       - refactor/generated-code/implementation
       - html_sql-rework
+      - temp-refactor
   workflow_dispatch:
 
 permissions:

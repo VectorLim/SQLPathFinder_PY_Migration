@@ -1,14 +1,36 @@
-"""Render a fully planned project to its staging directory."""
+"""Write and validate a planned project in its staging directory."""
 
 import ast
 import inspect
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from ..plan import Operation, ProjectPlan
-from .scaffold import TEMPLATES, copy_scaffold
+from .plan import Operation, ProjectPlan
+
+TEMPLATES = Path(__file__).parent / "templates"
+STATIC = {
+    "query_init.py": "query/__init__.py",
+    "pylog.py": "pylog.py",
+    "function.py": "function.py",
+    "datasyncx.yaml": "datasyncx.yaml",
+    "gitignore": ".gitignore",
+    "dockerignore": ".dockerignore",
+    "env.example": ".env",
+}
+
+
+def copy_scaffold(root: Path) -> None:
+    root.mkdir()
+    (root / "query").mkdir()
+    for folder in ("config", ".github"):
+        shutil.copytree(TEMPLATES / folder, root / folder)
+    for source, target in STATIC.items():
+        shutil.copyfile(TEMPLATES / source, root / target)
 
 
 def declaration(operation: Operation) -> str:
@@ -68,3 +90,33 @@ def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
     render("dockerfile", legacy=plan.stubs, assets=plan.assets)
     stages = [(q.module, q.entrypoint, q.engine) for q in plan.queries]
     render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(plan.notes)))
+
+
+def check_declarations(tree: ast.Module) -> None:
+    names = set()
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if node.name in names:
+            raise ValueError(f"Repeated function in ops.py: {node.name}")
+        names.add(node.name)
+
+
+def validate(root: Path) -> None:
+    for file in root.rglob("*.py"):
+        tree = ast.parse(file.read_text(encoding="utf-8"), filename=file.name)
+        if file == root / "ops.py":
+            check_declarations(tree)
+    ruff = [sys.executable, "-m", "ruff"]
+    flags = ["--isolated", "--no-cache", "--quiet", "--line-length", "100", "--config", "src=[]"]
+    # Keep external Python assets and static templates out of import rewriting.
+    targets = ["main.py", "ops.py", "query"]
+    subprocess.run(
+        [*ruff, "check", *flags, "--select", "I,UP034", "--fix", *targets], cwd=root, check=True
+    )
+    subprocess.run([*ruff, "format", *flags, "."], cwd=root, check=True)
+
+
+def generate(root: Path, name: str, plan: ProjectPlan) -> None:
+    render_project(root, name, plan)
+    validate(root)

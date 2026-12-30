@@ -15,14 +15,12 @@ from zipfile import ZipFile
 import pandas as pd
 import pytest
 
-from vg2c import convert_file
+from vg2c import convert_file, native
 from vg2c.cli import main
 from vg2c.emitters import files
-from vg2c.emitters.control import Conditional
-from vg2c.generator.scaffold import TEMPLATES
-from vg2c.source import load, native
-from vg2c.source.spfsql import parse
-from vg2c.workflow.model import share
+from vg2c.generator import TEMPLATES
+from vg2c.source import load, parse
+from vg2c.workflow.model import Conditional, share
 from vg2c.workflow.reader import normalize
 
 ROOT = Path(__file__).parents[1]
@@ -676,7 +674,7 @@ def test_three_embedded_queries(tmp_path, monkeypatch, offline):
     text += block(
         "/ENGINE=SQLite\n/TABLE=temp2.tab:t\n/CSV=final.csv", "SELECT count(*) AS n FROM t"
     )
-    monkeypatch.setattr("vg2c.source.transcribe", lambda path: text)
+    monkeypatch.setattr("vg2c.source.transcribe", lambda path: text.encode())
     project = convert_file(source)
     review(project)
     assert sorted(p.stem for p in (project / "query").glob("q*.py")) == [
@@ -812,7 +810,7 @@ def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
 
 
 def test_operation_registration_checks_calls_and_name_collisions():
-    from vg2c.emitters.context import WorkflowContext
+    from vg2c.context import WorkflowContext
     from vg2c.emitters.registry import DEFAULT
 
     class Other:
@@ -842,3 +840,49 @@ def test_conditional_uses_row_counts_on_both_sides(tmp_path, offline):
     assert offline.load(project).handle()[0]
     work = next((project / "KM/output").iterdir())
     assert [p.name for p in work.iterdir()] == ["expected.txt"]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig", "cp1252"])
+def test_text_and_native_exports_share_decoding(tmp_path, monkeypatch, encoding):
+    raw = block("/ENGINE=SQLite\n/CSV=data.csv", "SELECT 'café'").encode(encoding)
+    txt = tmp_path / "sample.txt"
+    txt.write_bytes(raw)
+    vg2 = txt.with_suffix(".vg2")
+    vg2.write_bytes("native document".encode("utf-16"))
+    monkeypatch.setattr("vg2c.source.transcribe", lambda path: raw)
+    assert load(txt) == load(vg2) == (parse(raw.decode(encoding)), {})
+
+
+def test_structured_steps_use_the_supplied_registry():
+    from vg2c.emitters import Translator
+    from vg2c.emitters.registry import Registry
+    from vg2c.planner import plan_workflow
+    from vg2c.workflow.model import Loop
+
+    class RecordBlock(Translator):
+        kinds = (Conditional, Loop)
+
+        def emit(self, task, ctx):
+            ctx.add(f"visit({type(task).__name__!r})")
+
+    text = tool("{IF-THEN} FLAG EQ Y") + tool("{END-IF}")
+    text += tool("{START-MACRO} input.csv") + tool("{END-MACRO}")
+    steps = normalize(parse(text), {})
+    plan = plan_workflow(steps, Registry(RecordBlock()))
+    assert plan.workflow.splitlines() == ["visit('Conditional')", "visit('Loop')"]
+
+
+def test_frame_visibility_and_reassignment():
+    from vg2c.context import FrameStore
+    from vg2c.plan import ProjectPlan
+
+    frames = FrameStore()
+    plan = ProjectPlan()
+    frames.register("Lots.csv", "lots_df", None, (1,), None)
+    assert frames.resolve("LOTS.csv", (1, 2), plan) == "lots_df"
+    assert not plan.defaults
+    assert frames.resolve("lots.csv", (3,), plan) == "lots_df"
+    assert frames.register("lots.csv", "other_df", None, (3,), None) == "lots_df"
+    assert frames.resolve("Lots.csv", (), plan) == "lots_df"
+    assert plan.defaults == ["lots_df"]
+    assert len(frames) == 1

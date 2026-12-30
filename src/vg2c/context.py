@@ -5,19 +5,39 @@ from __future__ import annotations
 import fnmatch
 import inspect
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
-from ..plan import Operation, ProjectPlan
-from ..workflow.model import identifier, key, share
-from .expressions import text
+from .plan import Operation, ProjectPlan
+from .workflow.model import SWITCHES, identifier, key, share
 
 if TYPE_CHECKING:
-    from .control import Step
-    from .registry import Registry
+    from .emitters.registry import Registry
+    from .workflow.model import Step
+
+
+MACRO = re.compile(r"<<<([^>]+)>>>|<TS>|\{TS\}", re.I)
+SPECIAL = {
+    "CL_SITE": "site",
+    "%USERNAME%": "os.environ['username'].split(chr(92))[-1]",
+    "TS": "datetime.now(pylog.site_tz).strftime('%Y%m%d%H%M%S')",
+    "DEMAIL": "';'.join(recipients)",
+}
+
+
+def text(value: str) -> str:
+    parts = []
+    for index, part in enumerate(MACRO.split(value)):
+        if index % 2:
+            name = part or "TS"
+            switch = SWITCHES.get(name.upper(), name)
+            parts.append(SPECIAL.get(name.upper(), f"cfg[{switch!r}]"))
+        elif part:
+            parts.append(repr(part))
+    return " + ".join(parts) or "''"
 
 
 @dataclass
@@ -30,6 +50,59 @@ class Result:
     written_in: tuple[int, ...] | None = None
 
 
+def in_scope(scope: tuple[int, ...], origin: tuple[int, ...]) -> bool:
+    """A value is guaranteed in its original branch and its descendants."""
+    return scope[: len(origin)] == origin
+
+
+class FrameStore(Mapping[str, Result]):
+    """Track the current result for each Windows filename across nested branches."""
+
+    def __init__(self) -> None:
+        self._results: dict[str, Result] = {}
+        self.pivots: dict[str, str] = {}
+
+    def __getitem__(self, file: str) -> Result:
+        return self._results[key(file)]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._results)
+
+    def __len__(self) -> int:
+        return len(self._results)
+
+    def register(
+        self,
+        file: str,
+        variable: str,
+        headers: str | None,
+        scope: tuple[int, ...],
+        source: str | None,
+    ) -> str:
+        # Both branches writing the same output must use the same Python name.
+        name = key(file)
+        if previous := self._results.get(name):
+            variable = previous.variable
+        self._results[name] = Result(file, variable, headers, scope, source)
+        return variable
+
+    def resolve(self, file: str, scope: tuple[int, ...], plan: ProjectPlan) -> str | None:
+        result = self._results.get(key(file))
+        if result is None:
+            return None
+        if not in_scope(scope, result.scope):
+            # The producing branch may have been skipped. Initialize at the root.
+            plan.imports.add("import pandas as pd")
+            if result.variable not in plan.defaults:
+                plan.defaults.append(result.variable)
+            result.scope = ()
+        return result.variable
+
+    def matching(self, pattern: str) -> list[Result]:
+        pattern = key(pattern)
+        return [r for name, r in self._results.items() if fnmatch.fnmatchcase(name, pattern)]
+
+
 class WorkflowContext:
     def __init__(self, registry: Registry) -> None:
         self.registry = registry
@@ -37,8 +110,7 @@ class WorkflowContext:
         self.lines: list[str] = []
         self.assignments: dict[int, str] = {}
         self.scope: tuple[int, ...] = ()
-        self.frames: dict[str, Result] = {}
-        self.pivots: dict[str, str] = {}
+        self.frames = FrameStore()
         self.scripts: dict[str, str] = {}
         self.candidate_file: str | None = None
 
@@ -92,31 +164,20 @@ class WorkflowContext:
             part = f"({part})"
         return f"{base} / {part}"
 
-    def in_scope(self, origin: tuple[int, ...]) -> bool:
-        """A value is guaranteed only within the same branch or its descendants."""
-        return self.scope[: len(origin)] == origin
-
     def frame(self, file: str) -> str:
+        """Use an available query result, or read an external input at runtime."""
         if key(file) in ("hist.csv", "hist.txt"):
             self.plan.history = True
             return "history_df"
-        if result := self.frames.get(key(file)):
-            if not self.in_scope(result.scope):
-                self.plan.imports.add("import pandas as pd")
-                if result.variable not in self.plan.defaults:
-                    self.plan.defaults.append(result.variable)
-                result.scope = ()
-            return result.variable
+        if variable := self.frames.resolve(file, self.scope, self.plan):
+            return variable
         self.plan.imports.add("import pandas as pd")
         sep = "\t" if file.lower().endswith(".tab") else ","
         return f"pd.read_csv({self.path(file)}, sep={sep!r}, dtype=str, keep_default_na=False)"
 
-    def matching(self, pattern: str) -> list[Result]:
-        return [r for name, r in self.frames.items() if fnmatch.fnmatchcase(name, key(pattern))]
-
     def materialize(self, pattern: str) -> None:
-        for result in self.matching(pattern):
-            if result.written_in is not None and self.in_scope(result.written_in):
+        for result in self.frames.matching(pattern):
+            if result.written_in is not None and in_scope(self.scope, result.written_in):
                 continue
             frame = self.frame(result.file)
             if result.headers:

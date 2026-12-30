@@ -2,11 +2,10 @@
 
 from typing import Any
 
-from ..source.spfsql import Task
-from ..workflow.model import Action
-from . import actions, archive, control, files, query, reports, scripts
-from .base import Translator
-from .context import WorkflowContext
+from ..context import WorkflowContext
+from ..source import Task
+from ..workflow.model import Action, Step
+from . import Translator, actions, control, files, query, reports, scripts
 
 
 class Registry:
@@ -18,9 +17,7 @@ class Registry:
                     raise ValueError(f"Duplicate emitter for {kind}")
                 self.handlers[kind] = emitter
 
-    def emit(self, step: control.Step, ctx: WorkflowContext) -> None:
-        if isinstance(step, control.Block):
-            return step.emit(ctx)
+    def emit(self, step: Step, ctx: WorkflowContext) -> None:
         kind = step.kind if isinstance(step, (Task, Action)) else type(step)
         if kind in self.handlers:
             self.handlers[kind].emit(step, ctx)
@@ -31,9 +28,11 @@ class Registry:
 
 
 DEFAULT = Registry(
+    control.ConditionalEmitter(),
+    control.LoopEmitter(),
     query.Query(),
     actions.Csr(),
-    actions.CsrReport(),
+    reports.CsrReport(),
     actions.Mms(),
     files.Copy(),
     files.Deliver(),
@@ -41,8 +40,8 @@ DEFAULT = Registry(
     files.Rename(),
     files.Wait(),
     files.Append(),
-    archive.Archive(),
-    archive.Unzip(),
+    files.Archive(),
+    files.Unzip(),
     reports.Email(),
     reports.Plot(),
     reports.Report(),

@@ -1,4 +1,6 @@
-"""Recognize workflow idioms before rendering the business steps."""
+"""Workflow data and names shared by the reader and translators."""
+
+from __future__ import annotations
 
 import keyword
 import re
@@ -6,12 +8,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
-from ..source.spfsql import Task
+from ..source import Task
 
-CSV_LIST = re.compile(
-    r'SQL_Get_CSV_List\(\s*"([^"]+)"\s*,\s*"?([^",]+?)"?\s*,\s*"([^"]+)"\s*\)', re.I
-)
-CROSS = re.compile(r"CrossTab->\[\[(\w+),\d+;:[YN]\]\]", re.I)
 SWITCHES = {"DCSR": "dCSR", "DMWF": "dMWF", "DATTB": "dATTB"}
 SHARES = {
     "sh_shares/icatch/csr": "CSRPATH",
@@ -70,30 +68,34 @@ class Action:
     fields: dict[str, str]
 
 
-JoinKeys = tuple[str, str, list[tuple[str, ...]]]
+@dataclass(frozen=True)
+class Comparison:
+    left: str
+    operator: str
+    right: str
+    row_file: str | None
 
 
-def merge_keys(task: Task) -> JoinKeys | None:
-    """Only replace a projection over a single equijoin, never filtered business SQL."""
-    sql = task.body
-    if (
-        not task.sqlite
-        or not CROSS.search(sql)
-        or re.search(r"\b(WHERE|GROUP BY|UNION|CASE|HAVING|ORDER BY|LIMIT)\b", sql, re.I)
-    ):
-        return None
-    match = re.search(
-        r"FROM\s+\[([^\]]+)\]\s+(\w+)\s+LEFT(?: OUTER)? JOIN\s+\[([^\]]+)\]\s+(\w+)\s+ON\s+(.+)",
-        sql,
-        re.I | re.S,
-    )
-    if not match or len(re.findall(r"\bJOIN\b", sql, re.I)) != 1:
-        return None
-    a, b = match[2], match[4]
-    pairs = []
-    for condition in re.split(r"\s+AND\s+", match[5].strip().rstrip(";"), flags=re.I):
-        pair = re.fullmatch(rf"{a}\.\[(\w+)\]\s*=\s*{b}\.\[(\w+)\]", condition.strip(), re.I)
-        if not pair:
-            return None
-        pairs.append((pair[1].lower(), pair[2].lower()))
-    return match[1].lower(), match[3].lower(), list(zip(*pairs, strict=True))
+@dataclass
+class Conditional:
+    test: Comparison
+    body: list[Step]
+    otherwise: list[Step] | None = None
+    connector: str | None = None
+    second: Comparison | None = None
+
+    def children(self) -> Iterator[Step]:
+        yield from self.body
+        yield from self.otherwise or ()
+
+
+@dataclass
+class Loop:
+    source: str
+    body: list[Step]
+
+    def children(self) -> Iterator[Step]:
+        yield from self.body
+
+
+Step = Task | Stage | Action | Conditional | Loop

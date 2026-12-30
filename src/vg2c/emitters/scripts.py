@@ -2,11 +2,10 @@ import ast
 import re
 from pathlib import PureWindowsPath
 
-from ..source.spfsql import Task, arguments
+from ..context import MACRO, WorkflowContext, text
+from ..source import Task, arguments
 from ..workflow.model import identifier, key
-from .base import Translator
-from .context import WorkflowContext
-from .expressions import MACRO, text
+from . import Translator
 
 
 def legacy(ctx: WorkflowContext, task: Task) -> None:
