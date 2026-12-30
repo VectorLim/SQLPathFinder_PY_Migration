@@ -12,6 +12,7 @@ def verify(python, wheel):
     with ZipFile(wheel) as archive:
         assert "vg2c/templates/.github/agents/convert-to-ngicmpcs-reviewer.md" in archive.namelist()
         for member in (
+            "emitters/translator.py",
             "emitters/files.py",
             "emitters/control.py",
             "generator.py",

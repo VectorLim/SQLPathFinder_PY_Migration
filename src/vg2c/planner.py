@@ -3,13 +3,13 @@
 import ast
 
 from .context import WorkflowContext
-from .emitters.registry import DEFAULT, Registry
+from .emitters.translator import DEFAULT, Registry
 from .plan import ProjectPlan
 from .workflow.model import Step
 
 
 def plan_workflow(steps: list[Step], registry: Registry = DEFAULT) -> ProjectPlan:
-    ctx = WorkflowContext(registry)
+    ctx = WorkflowContext(registry.snapshot())
     ctx.emit_all(steps)
     plan = ctx.plan
     if ctx.candidate_file and ctx.candidate_file in ctx.frames:

@@ -5,7 +5,7 @@ from pathlib import PureWindowsPath
 from ..context import MACRO, WorkflowContext, text
 from ..source import Task, arguments
 from ..workflow.model import identifier, key
-from . import Translator
+from .translator import Translator
 
 
 def legacy(ctx: WorkflowContext, task: Task) -> None:

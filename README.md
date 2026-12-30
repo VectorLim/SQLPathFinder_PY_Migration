@@ -41,7 +41,7 @@ Follow `convert_file()` in `src/vg2c/project.py` for the full conversion. It che
 
 1. **Load** — `source.py` decodes a TXT file or the bytes exported by `native.py`. Both paths use the same SPFSQL parser and return tasks plus any embedded query names.
 2. **Normalize** — `workflow/reader.py` pairs IF/ELSE and macro boundaries, keeps row bindings local to each branch and assigns query names. `workflow/patterns.py` recognizes command sequences such as MMS delivery and atomic history updates. The result is an ordered tree of steps defined in `workflow/model.py`. This stage has no dependency on emitters.
-3. **Plan** — `planner.py` walks the steps through `emitters/registry.py`. Control emitters visit nested steps in order. `context.py` collects statements and runtime helpers, and its `FrameStore` tracks filenames and branch visibility. `emitters/query.py` builds each query module using the SQL transformations in `sql.py`. The planner checks which Python names are read before finalizing the `ProjectPlan` in `plan.py`.
+3. **Plan** — `planner.py` walks the steps through `emitters/translator.py`. Control emitters visit nested steps in order. `context.py` collects statements and runtime helpers, and its `FrameStore` tracks filenames and branch visibility. `emitters/query.py` builds each query module using the SQL transformations in `sql.py`. The planner checks which Python names are read before finalizing the `ProjectPlan` in `plan.py`.
 4. **Generate** — `generator.py` copies the scaffold, renders templates, checks Python syntax and runs Ruff in a temporary directory. It consumes only the plan and project name.
 5. **Publish** — `project.py` renames the staged directory into place after all checks pass.
 
@@ -53,9 +53,9 @@ The raw-data check encloses screening and history deduplication. A skipped query
 
 1. Choose a module under `emitters/`. Define the typed runtime function as a static method on its translator and keep runtime imports inside that method. See `Archive` in `emitters/files.py` for an example.
 2. Subclass `Translator[Task]`, declare the accepted command aliases in `kinds`, and implement `emit(task, ctx)`. Use `ctx.frame` for DataFrames, `ctx.path` for translated paths, and `ctx.add(ctx.call(self.copy_files, ...))` to include a helper once and emit its call.
-3. Add the translator to `emitters/registry.py`. Duplicate aliases are rejected. Add an offline conversion test covering the generated call and its runtime effect.
+3. Defining the class registers its own `kinds` automatically. If you create a new module, import it in `emitters/__init__.py`. Duplicate aliases fail at import time. Add an offline conversion test covering the generated call and its runtime effect.
 
-A single command needs only a translator and a registry entry. For a sequence of commands, recognize the sequence in `workflow/patterns.py` and test its position in the normalized workflow. Register structured nodes by type and commands by alias. Unknown raw commands produce inert legacy stubs. In particular, `RUN-LOOP` and `END-LOOP` do not repeat their enclosed steps. Review these workflows before deployment.
+Each conversion takes a snapshot of the registered classes. For isolated tests, define a subclass with `registry=my_registry` and pass that registry to `plan_workflow`. For a sequence of commands, recognize the sequence in `workflow/patterns.py` and test its position in the normalized workflow. Register structured nodes by type and commands by alias. Unknown raw commands produce inert legacy stubs. In particular, `RUN-LOOP` and `END-LOOP` do not repeat their enclosed steps. Review these workflows before deployment.
 
 ### What gets copied into the generated project
 

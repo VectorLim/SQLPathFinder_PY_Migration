@@ -19,7 +19,7 @@ from ..sql import (
     split_sql,
 )
 from ..workflow.model import SWITCHES, Stage, identifier, key, tables
-from . import Translator
+from .translator import Translator
 
 
 def _pivot(task: Task) -> str:

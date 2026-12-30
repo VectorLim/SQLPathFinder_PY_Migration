@@ -1,16 +1,6 @@
-"""Stateless emitters share only the context of the current conversion."""
+"""Import each built-in module once to register its concrete translators."""
 
-from abc import ABC, abstractmethod
-from typing import Generic, TypeVar
+from . import actions, control, files, query, reports, scripts
+from .translator import Translator
 
-from ..context import WorkflowContext
-
-Node = TypeVar("Node", contravariant=True)
-
-
-class Translator(ABC, Generic[Node]):
-    kinds: tuple[str | type, ...]
-
-    @abstractmethod
-    def emit(self, task: Node, ctx: WorkflowContext) -> None:
-        """Append Python statements for one node, preserving source order."""
+__all__ = ["Translator", "actions", "control", "files", "query", "reports", "scripts"]

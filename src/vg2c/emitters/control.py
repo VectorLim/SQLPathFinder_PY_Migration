@@ -2,7 +2,7 @@
 
 from ..context import WorkflowContext, text
 from ..workflow.model import Comparison, Conditional, Loop
-from . import Translator
+from .translator import Translator
 
 
 class ConditionalEmitter(Translator[Conditional]):

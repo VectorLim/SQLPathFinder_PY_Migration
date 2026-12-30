@@ -15,7 +15,7 @@ from .plan import Operation, ProjectPlan
 from .workflow.model import SWITCHES, identifier, key, share
 
 if TYPE_CHECKING:
-    from .emitters.registry import Registry
+    from .emitters.translator import Registry
     from .workflow.model import Step
 
 

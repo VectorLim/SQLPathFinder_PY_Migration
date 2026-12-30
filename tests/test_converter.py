@@ -4,7 +4,6 @@ import ast
 import csv
 import importlib
 import os
-import py_compile
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +16,8 @@ import pytest
 
 from vg2c import convert_file, native
 from vg2c.cli import main
-from vg2c.emitters import files
+from vg2c.emitters import Translator, files
+from vg2c.emitters.translator import DEFAULT, Registry
 from vg2c.generator import TEMPLATES
 from vg2c.source import load, parse
 from vg2c.workflow.model import Conditional, share
@@ -48,6 +48,8 @@ def build(tmp_path, text):
 def review(project):
     docker = (project / "dockerfile").read_text()
     ops = project / "ops.py"
+    source = (project / "main.py").read_text()
+    tree = ast.parse(source)
     assert (" ops.py " in docker) == ops.exists()
     assert "aed.py" not in docker and not (project / "aed.py").exists()
     assert (project / "query/__init__.py").read_text() == (TEMPLATES / "query_init.py").read_text()
@@ -64,7 +66,7 @@ def review(project):
         types = {"site": "str", "cfg": "dict[str, str]", "recipients": "list[str]"}
         for arg in query.args.args:
             assert ast.unparse(arg.annotation) == types.get(arg.arg, "pd.DataFrame")
-        assert f"{entrypoint}(" in (project / "main.py").read_text()
+        assert f"{entrypoint}(" in source
         assert f'@log_query("Step {number:02} [' in body
         assert 'split(",")' not in body
     assert "ng-icm-pcs-main-config:1.5" in docker
@@ -101,13 +103,11 @@ def review(project):
                 r"\\\\",
             )
         ), path
-        ast.parse(text)
-        py_compile.compile(str(path), doraise=True)
-    source = (project / "main.py").read_text()
+        compile(text, str(path), "exec")
     assert ("import ops" in source) == ops.exists()
     calls = [
         node.func.attr
-        for node in ast.walk(ast.parse(source))
+        for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Name)
@@ -117,9 +117,7 @@ def review(project):
     assert set(calls) <= {fn.name for fn in definitions if isinstance(fn, ast.FunctionDef)}
     assert '@email_on_exception(extra_title=f"[icmpcs-soims]{script_name}")' in source
     assert 'if __name__ == "__main__":' in source and "finally:" in source
-    handler = next(
-        n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "handle"
-    )
+    handler = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "handle")
     assert [arg.arg for arg in handler.args.args] == ["job_id", "context", "header", "body"]
     assert len(handler.decorator_list) == 1 and "soims_result" not in source
     assert 'return True, "Workflow completed",' in source
@@ -780,11 +778,39 @@ def test_csr_report_runs_with_switches_off(tmp_path, offline, monkeypatch):
     assert [call[0] for call in calls.mock_calls] == ["send_csr_report", "update_history"]
 
 
-def test_registry_rejects_duplicate_aliases():
-    from vg2c.emitters.registry import Registry
+def test_automatic_registration_and_snapshot():
+    registry = Registry()
 
-    with pytest.raises(ValueError, match="Duplicate emitter for SPFCOPY"):
-        Registry(files.Copy(), files.Copy())
+    class Abstract(Translator, registry=registry):
+        kinds = ("ABSTRACT",)
+
+    assert not registry.handlers
+    before = registry.snapshot()
+
+    class Utility(Abstract, registry=registry):
+        kinds = ("FIRST", "SECOND")
+
+        def emit(self, task, ctx):
+            ctx.add("run()")
+
+    class Helper(Utility, registry=registry):
+        pass
+
+    assert registry.handlers == {"FIRST": Utility, "SECOND": Utility}
+    assert not before.handlers
+    assert "FIRST" not in DEFAULT.handlers
+
+
+@pytest.mark.parametrize("aliases", [("NEW", "COPY"), ("NEW", "NEW")])
+def test_registration_rejects_duplicates_atomically(aliases):
+    registry = DEFAULT.snapshot()
+    with pytest.raises(ValueError, match="Duplicate emitter"):
+
+        class Conflict(files.Copy, registry=registry):
+            kinds = aliases
+
+    assert "NEW" not in registry.handlers
+    assert registry.handlers["COPY"] is files.Copy
 
 
 def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
@@ -811,7 +837,6 @@ def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
 
 def test_operation_registration_checks_calls_and_name_collisions():
     from vg2c.context import WorkflowContext
-    from vg2c.emitters.registry import DEFAULT
 
     class Other:
         @staticmethod
@@ -854,12 +879,12 @@ def test_text_and_native_exports_share_decoding(tmp_path, monkeypatch, encoding)
 
 
 def test_structured_steps_use_the_supplied_registry():
-    from vg2c.emitters import Translator
-    from vg2c.emitters.registry import Registry
     from vg2c.planner import plan_workflow
     from vg2c.workflow.model import Loop
 
-    class RecordBlock(Translator):
+    registry = Registry()
+
+    class RecordBlock(Translator, registry=registry):
         kinds = (Conditional, Loop)
 
         def emit(self, task, ctx):
@@ -868,7 +893,7 @@ def test_structured_steps_use_the_supplied_registry():
     text = tool("{IF-THEN} FLAG EQ Y") + tool("{END-IF}")
     text += tool("{START-MACRO} input.csv") + tool("{END-MACRO}")
     steps = normalize(parse(text), {})
-    plan = plan_workflow(steps, Registry(RecordBlock()))
+    plan = plan_workflow(steps, registry)
     assert plan.workflow.splitlines() == ["visit('Conditional')", "visit('Loop')"]
 
 

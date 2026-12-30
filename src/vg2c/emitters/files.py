@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from ..context import WorkflowContext, text
 from ..source import Task
-from . import Translator
+from .translator import Translator
 
 if TYPE_CHECKING:
     import pandas as pd

@@ -2,7 +2,7 @@ import re
 
 from ..context import WorkflowContext, text
 from ..workflow.model import Action
-from . import Translator
+from .translator import Translator
 
 
 def _mapped(value: str) -> str:
