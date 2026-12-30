@@ -1,5 +1,7 @@
 """Recognize SQLPathFinder command sequences before Python emission."""
 
+from __future__ import annotations
+
 import fnmatch
 import re
 from collections.abc import Iterator
@@ -138,17 +140,24 @@ def history_update(block: Conditional) -> Task | None:
         return None
     if block.second or (test.operator, test.right) != ("<=", "0"):
         return None
-    match block.body:
-        case [
-            Task(kind="SMARTAPPEND", args=[old, _, *_]) as append,
-            Task(kind="SPFRENAME", args=[source, target, *_]),
-            Task(kind="ROBOCOPY", args=[file, _, dest, *_]),
-        ] if (
-            key(old) == key(source) == "hist.csv"
-            and key(target) == key(file) == "hist.txt"
-            and "IREPOP" in dest.upper()
-        ):
-            return append
+    if len(block.body) != 3:
+        return None
+    append, rename, copy = block.body
+    if (
+        isinstance(append, Task)
+        and append.kind == "SMARTAPPEND"
+        and len(append.args) >= 2
+        and isinstance(rename, Task)
+        and rename.kind == "SPFRENAME"
+        and len(rename.args) >= 2
+        and isinstance(copy, Task)
+        and copy.kind == "ROBOCOPY"
+        and len(copy.args) >= 3
+        and key(append.args[0]) == key(rename.args[0]) == "hist.csv"
+        and key(rename.args[1]) == key(copy.args[0]) == "hist.txt"
+        and "IREPOP" in copy.args[2].upper()
+    ):
+        return append
     return None
 
 

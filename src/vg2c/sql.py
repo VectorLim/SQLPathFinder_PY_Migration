@@ -6,6 +6,7 @@ import re
 import sqlite3
 import textwrap
 from collections.abc import Callable
+from typing import List, Tuple
 
 from .source import Task
 
@@ -13,7 +14,7 @@ CSV_LIST = re.compile(
     r'SQL_Get_CSV_List\(\s*"([^"]+)"\s*,\s*"?([^",]+?)"?\s*,\s*"([^"]+)"\s*\)', re.I
 )
 CROSS = re.compile(r"CrossTab->\[\[(\w+),\d+;:[YN]\]\]", re.I)
-JoinKeys = tuple[str, str, list[tuple[str, ...]]]
+JoinKeys = Tuple[str, str, List[Tuple[str, ...]]]
 
 
 def merge_keys(task: Task) -> JoinKeys | None:
@@ -39,7 +40,7 @@ def merge_keys(task: Task) -> JoinKeys | None:
         if not pair:
             return None
         pairs.append((pair[1].lower(), pair[2].lower()))
-    return match[1].lower(), match[3].lower(), list(zip(*pairs, strict=True))
+    return match[1].lower(), match[3].lower(), list(zip(*pairs))
 
 
 def split_sql(sql: str) -> tuple[str, str]:
@@ -114,7 +115,7 @@ def _oracle(sql: str) -> str:
         return sql
     projection, groups = [], {}
     aggregate = False
-    for field, fmt in zip(fields, formatted, strict=True):
+    for field, fmt in zip(fields, formatted):
         expr, sep, alias = field.strip().rpartition(" AS ")
         if not sep or not re.fullmatch(r"\w+", alias):
             return sql

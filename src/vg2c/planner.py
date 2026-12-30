@@ -1,5 +1,7 @@
 """Collect Python statements and only keep assignments whose result is read."""
 
+from __future__ import annotations
+
 import ast
 
 from .context import WorkflowContext

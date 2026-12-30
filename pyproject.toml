@@ -7,22 +7,22 @@ name = "vg2c"
 version = "0.1.0"
 description = "Generate standalone NG-ICMPCS SOIMS projects from SQLPathFinder workflows"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.8"
 dependencies = ["Jinja2>=3.1,<4", "ruff>=0.12,<1"]
 
 [project.optional-dependencies]
 ui = [
-    "fastapi>=0.116,<1",
-    "pydantic>=2.11,<3",
-    "uvicorn>=0.35,<1",
+    "fastapi>=0.115,<1",
+    "pydantic>=2.10,<3",
+    "uvicorn>=0.33,<1",
 ]
 dev = [
-    "mypy>=1.18,<3",
+    "mypy>=1.13,<3",
     "pandas-stubs",
     "types-PyYAML",
     "structlog==23.1.0",
-    "pytest>=8.4,<10",
-    "pandas>=2.2",
+    "pytest>=8.3,<10",
+    "pandas>=2.0.3",
     "PyYAML>=6",
     "python-dotenv",
 ]
@@ -48,7 +48,7 @@ testpaths = ["tests"]
 pythonpath = ["src", "."]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py38"
 line-length = 100
 extend-exclude = ["tests/fixtures"]
 

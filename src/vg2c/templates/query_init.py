@@ -1,16 +1,21 @@
 """Database access and shared DataFrame transformations."""
 
+from __future__ import annotations
+
 import os
 import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from functools import wraps
-from typing import Literal, ParamSpec
+from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 
-P = ParamSpec("P")
+if TYPE_CHECKING:
+    from typing_extensions import ParamSpec
+
+    P = ParamSpec("P")
 
 
 def log_query(step: str) -> Callable[[Callable[P, pd.DataFrame]], Callable[P, pd.DataFrame]]:
@@ -39,7 +44,7 @@ def creds() -> dict[str, str | None]:
     return {"username": username, "password": password}
 
 
-def sql_in_list(values: pd.Series, predicate: str) -> str:
+def sql_in_list(values: pd.Series[Any], predicate: str) -> str:
     items = ["'" + str(v).replace("'", "''") + "'" for v in values.dropna().unique()]
     chunks = ("(" + ", ".join(items[i : i + 1000]) + ")" for i in range(0, len(items), 1000))
     return f" OR {predicate} ".join(chunks) or "(NULL)"

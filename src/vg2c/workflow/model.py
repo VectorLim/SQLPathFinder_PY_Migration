@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
+from typing import Union
 
 from ..source import Task
 
@@ -98,4 +99,4 @@ class Loop:
         yield from self.body
 
 
-Step = Task | Stage | Action | Conditional | Loop
+Step = Union[Task, Stage, Action, Conditional, Loop]

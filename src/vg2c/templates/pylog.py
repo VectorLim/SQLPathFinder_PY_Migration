@@ -2,7 +2,7 @@
 
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import ecs_logging
@@ -10,7 +10,7 @@ import structlog
 import yaml
 from structlog.typing import EventDict
 
-site_tz = UTC
+site_tz = timezone.utc
 settings = yaml.safe_load(Path(__file__).with_name("datasyncx.yaml").read_text(encoding="utf-8"))
 level = settings.get("log_level", "INFO")
 

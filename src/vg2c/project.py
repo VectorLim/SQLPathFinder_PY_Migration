@@ -1,5 +1,7 @@
 """Convert a native workflow or an exported SPFSQL file into a SOIMS project."""
 
+from __future__ import annotations
+
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,7 +20,7 @@ def convert_file(
     source = Path(input_path).resolve(strict=True)
     name = identifier(script_name or source.stem).upper()
     if not name.startswith("NGICMPCS_"):
-        name = "NGICMPCS_" + name.removeprefix("ICMPCS_")
+        name = "NGICMPCS_" + (name[7:] if name.startswith("ICMPCS_") else name)
     target = Path(output_dir).absolute() if output_dir else source.with_name(name)
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         raise FileExistsError(f"Output is not an empty directory: {target}")

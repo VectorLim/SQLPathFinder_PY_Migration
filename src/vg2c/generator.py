@@ -1,5 +1,7 @@
 """Write and validate a planned project in its staging directory."""
 
+from __future__ import annotations
+
 import ast
 import inspect
 import shutil
@@ -37,9 +39,12 @@ def declaration(operation: Operation) -> str:
     """Emit the original signature and body without the class-only decorator."""
     source = dedent(inspect.getsource(operation))
     [node] = ast.parse(source).body
-    if not isinstance(node, ast.FunctionDef) or [ast.unparse(d) for d in node.decorator_list] != [
-        "staticmethod"
-    ]:
+    if not (
+        isinstance(node, ast.FunctionDef)
+        and len(node.decorator_list) == 1
+        and isinstance(node.decorator_list[0], ast.Name)
+        and node.decorator_list[0].id == "staticmethod"
+    ):
         raise ValueError(f"Expected a standalone static method: {operation.__qualname__}")
     declaration = ast.get_source_segment(source, node)
     if declaration is None:
@@ -55,7 +60,7 @@ def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
 
     def render(file: str, template: str | None = None, **context: object) -> None:
         content = env.get_template((template or file) + ".j2").render(**context)
-        (root / file).write_text(content.rstrip() + "\n", encoding="utf-8", newline="\n")
+        (root / file).write_bytes((content.rstrip() + "\n").encode("utf-8"))
 
     copy_scaffold(root)
     for query in plan.queries:
@@ -108,7 +113,17 @@ def validate(root: Path) -> None:
         if file == root / "ops.py":
             check_declarations(tree)
     ruff = [sys.executable, "-m", "ruff"]
-    flags = ["--isolated", "--no-cache", "--quiet", "--line-length", "100", "--config", "src=[]"]
+    flags = [
+        "--isolated",
+        "--target-version",
+        "py38",
+        "--no-cache",
+        "--quiet",
+        "--line-length",
+        "100",
+        "--config",
+        "src=[]",
+    ]
     # Keep external Python assets and static templates out of import rewriting.
     targets = ["main.py", "ops.py", "query"]
     subprocess.run(

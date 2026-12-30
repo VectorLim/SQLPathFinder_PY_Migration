@@ -1,5 +1,7 @@
 """Read nested blocks in order. Each branch inherits its own row bindings."""
 
+from __future__ import annotations
+
 import fnmatch
 import re
 from collections.abc import Iterable, Iterator
@@ -128,7 +130,7 @@ def name_stages(steps: list[Step], names: dict[str, str]) -> None:
         label = label or stem or stage.query.options.get("PROMPT-TEXT", f"query_{n}")
         base = identifier(re.sub(r"<<<.*?>>>|\{TS\}", "", label, flags=re.I))
         if base.startswith("query_"):
-            base = identifier(base.removeprefix("query_"))
+            base = identifier(base[len("query_") :])
         stage.name = base
         suffix = 1
         while stage.name in used:

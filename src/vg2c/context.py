@@ -5,11 +5,11 @@ from __future__ import annotations
 import fnmatch
 import inspect
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 from .plan import Operation, ProjectPlan
 from .workflow.model import SWITCHES, identifier, key, share
@@ -156,7 +156,7 @@ class WorkflowContext:
             base = "work"
         if ".." in PureWindowsPath(suffix).parts or suffix.startswith("/"):
             raise ValueError(f"Expected a relative workflow path: {suffix}")
-        suffix = suffix.removeprefix("./").rstrip("/")
+        suffix = (suffix[2:] if suffix.startswith("./") else suffix).rstrip("/")
         if suffix in (".", ""):
             return base
         part = text(suffix)

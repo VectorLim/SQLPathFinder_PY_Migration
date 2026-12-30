@@ -1,5 +1,7 @@
 """Local Docker bridge to SOIMS v1.5. This connects to real services."""
 
+from __future__ import annotations
+
 import json
 import os
 from collections.abc import Callable

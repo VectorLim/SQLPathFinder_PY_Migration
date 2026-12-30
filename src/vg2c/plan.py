@@ -1,8 +1,9 @@
 """The renderer consumes this plan without inspecting source tasks or emitter state."""
 
-from collections.abc import Callable
+from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import TypedDict
+from typing import Callable, TypedDict
 
 Operation = Callable[..., object]
 

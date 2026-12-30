@@ -16,7 +16,9 @@ class ConditionalEmitter(Translator[Conditional]):
             if op == ">" and right == "0":
                 return f"not {frame}.empty"
             return f"len({frame}) {op} {int(right)}"
-        name = left.removeprefix("VAR(").removesuffix(")")
+        name = left[4:] if left.startswith("VAR(") else left
+        if name.endswith(")"):
+            name = name[:-1]
         value = text(name if "<<<" in name else f"<<<{name}>>>")
         return f"{value} {op} {text(right)}"
 

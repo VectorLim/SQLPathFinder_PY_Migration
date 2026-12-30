@@ -1,5 +1,7 @@
 """Decode native exports and text files into a single SPFSQL task stream."""
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -45,7 +47,7 @@ def arguments(command: str) -> list[str]:
 def parse(text: str) -> list[Task]:
     text = text.replace("\r\n", "\n").strip()
     if text.startswith("`<----"):
-        text = text[1:].removesuffix("`")
+        text = text[1:-1] if text.endswith("`") else text[1:]
     tasks: list[Task] = []
     for block in re.split(r"(?im)^[ \t]*<---- New Query ---->[ \t]*\r?$", text):
         if not block.strip():
@@ -102,10 +104,9 @@ def decode(data: bytes) -> str:
 
 
 def load(source: Path) -> tuple[list[Task], dict[str, str]]:
-    match source.suffix.lower():
-        case ".vg2":
-            return parse(decode(transcribe(source))), step_names(decode(source.read_bytes()))
-        case ".txt":
-            return parse(decode(source.read_bytes())), {}
-        case _:
-            raise ValueError("Choose a .vg2 or exported .txt file")
+    suffix = source.suffix.lower()
+    if suffix == ".vg2":
+        return parse(decode(transcribe(source))), step_names(decode(source.read_bytes()))
+    if suffix == ".txt":
+        return parse(decode(source.read_bytes())), {}
+    raise ValueError("Choose a .vg2 or exported .txt file")

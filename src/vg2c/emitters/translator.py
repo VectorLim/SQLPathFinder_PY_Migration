@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import inspect
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar, Union
 
 from ..context import WorkflowContext
 from ..source import Task
 from ..workflow.model import Action, Step
 
 Node = TypeVar("Node", contravariant=True)
-Kind = str | type
+Kind = Union[str, type]
 
 
 class Registry:

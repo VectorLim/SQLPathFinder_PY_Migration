@@ -1,9 +1,10 @@
 """Render one named DataFrame function per source query."""
 
+from __future__ import annotations
+
 import keyword
 import re
 from pathlib import PureWindowsPath
-from typing import Self
 
 from ..context import WorkflowContext
 from ..plan import QueryModule
@@ -57,11 +58,12 @@ class QueryBuilder:
         filename = key(file)
         if filename not in self.frames:
             result = self.available.get(filename)
-            name = (
-                result.variable.removesuffix("_df")
-                if result
-                else identifier(PureWindowsPath(file).stem)
-            )
+            if result:
+                name = result.variable
+                if name.endswith("_df"):
+                    name = name[:-3]
+            else:
+                name = identifier(PureWindowsPath(file).stem)
             if name in {"site", "cfg", "sql", "pd", "history", "recipients", "conn", "df"}:
                 name += "_input"
             while name in self.params:
@@ -70,7 +72,7 @@ class QueryBuilder:
             self.frames[filename] = name
         return self.frames[filename]
 
-    def build(self) -> Self:
+    def build(self) -> QueryBuilder:
         task = self.task
         sql = task.body.strip()
         inputs = {alias.lower(): self.source(file) for file, alias in tables(task)}

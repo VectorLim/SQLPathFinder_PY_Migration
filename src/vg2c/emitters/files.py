@@ -27,7 +27,7 @@ class Copy(Translator[Task]):
             for item in matches:
                 target = destination if exact else folder / item.name
                 if move:
-                    shutil.move(item, target)
+                    shutil.move(str(item), str(target))
                 elif item.is_dir():
                     shutil.copytree(item, target, dirs_exist_ok=True)
                 else:

@@ -4,7 +4,7 @@ Generate a standalone NG-ICMPCS SOIMS v1.5 project from an exported SQLPathFinde
 
 ## Convert a workflow
 
-Use Python 3.11 or later. In PowerShell, from this checkout, install into a virtual environment once.
+The converter supports Python 3.8 and later. Use a maintained Python release for new installations. In PowerShell, from this checkout, install into a virtual environment once.
 
 ```powershell
 python -m venv .venv

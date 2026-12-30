@@ -1,5 +1,7 @@
 """Use the installed schemas for transcription only. Never request /RUN."""
 
+from __future__ import annotations
+
 import os
 import re
 import subprocess
@@ -10,7 +12,7 @@ from pathlib import Path
 def step_names(text: str) -> dict[str, str]:
     """Match enabled calls to their embedded output, independent of definition order."""
     root, *parts = re.split(r"(?im)^/EMBED=VG2;([^\r\n]+)", text)
-    bodies = dict(zip(parts[::2], parts[1::2], strict=True))
+    bodies = dict(zip(parts[::2], parts[1::2]))
     names = {}
     pending = [root]
     visited = set()
