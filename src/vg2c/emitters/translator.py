@@ -15,10 +15,14 @@ Kind = Union[str, type]
 
 
 class Registry:
+    """Map workflow node kinds to their concrete emitter classes."""
+
     def __init__(self) -> None:
+        """Create an empty emitter registry."""
         self.handlers: dict[Kind, type[Translator[Any]]] = {}
 
     def register(self, translator: type[Translator[Any]]) -> None:
+        """Register all of an emitter's aliases, rejecting duplicates before updating."""
         pending = {}
         for kind in translator.kinds:
             if kind in self.handlers or kind in pending:
@@ -27,11 +31,13 @@ class Registry:
         self.handlers.update(pending)
 
     def snapshot(self) -> Registry:
+        """Copy the registrations for an independent workflow translation."""
         registry = Registry()
         registry.handlers = self.handlers.copy()
         return registry
 
     def emit(self, step: Step, ctx: WorkflowContext) -> None:
+        """Dispatch a step or emit a legacy placeholder for an unsupported raw task."""
         kind = step.kind if isinstance(step, (Task, Action)) else type(step)
         if handler := self.handlers.get(kind):
             handler().emit(step, ctx)
@@ -47,9 +53,12 @@ DEFAULT = Registry()
 
 
 class Translator(ABC, Generic[Node]):
+    """Define the interface and import-time registration for workflow emitters."""
+
     kinds: ClassVar[tuple[Kind, ...]] = ()
 
     def __init_subclass__(cls, *, registry: Registry = DEFAULT, **kwargs: Any) -> None:
+        """Register concrete subclasses that declare their own handled kinds."""
         super().__init_subclass__(**kwargs)
         # Helpers may inherit an implementation without claiming its aliases.
         if "kinds" in vars(cls) and not inspect.isabstract(cls):

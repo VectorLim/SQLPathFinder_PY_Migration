@@ -11,6 +11,7 @@ from .workflow.model import Step
 
 
 def plan_workflow(steps: list[Step], registry: Registry = DEFAULT) -> ProjectPlan:
+    """Plan the workflow and drop unused assignments while retaining their calls."""
     ctx = WorkflowContext(registry.snapshot())
     ctx.emit_all(steps)
     plan = ctx.plan

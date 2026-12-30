@@ -6,6 +6,7 @@ from .translator import Translator
 
 
 def _mapped(value: str) -> str:
+    """Translate a supported projection value into a Python expression."""
     if col := re.fullmatch(r"\[([^\]]+)\]", value):
         return f"source[{col[1].lower()!r}]"
     if re.fullmatch(r"'(?:''|[^'])*'", value):
@@ -16,9 +17,12 @@ def _mapped(value: str) -> str:
 
 
 class Csr(Translator[Action]):
+    """Translate a normalized CSR action into a generated runtime call."""
+
     kinds = ("CSR",)
 
     def emit(self, task: Action, ctx: WorkflowContext) -> None:
+        """Validate the lot mapping and emit the configured hold or containment action."""
         if ctx.plan.csr:
             raise ValueError("Multiple CSR specifications require separate action mappings")
         fields = task.fields
@@ -53,14 +57,19 @@ class Csr(Translator[Action]):
             f"Verify {method} at the candidate IPM operation and supply "
             f"{', '.join(params)} before enabling AED."
         )
+        # templates/partials/csr.py.j2 provides process_csr.
         ctx.add(f"ops.process_csr(site, {lots}, {source}, cfg)")
 
 
 class Mms(Translator[Action]):
+    """Translate a normalized MMS action into a generated runtime call."""
+
     kinds = ("MMS",)
 
     def emit(self, task: Action, ctx: WorkflowContext) -> None:
+        """Record the MMS field expressions and emit a call with the source result."""
         if ctx.plan.mms:
             raise ValueError("Multiple MMS specifications require separate action mappings")
         ctx.plan.mms = {name: _mapped(value) for name, value in task.fields.items()}
+        # templates/partials/mms.py.j2 provides process_mms.
         ctx.add(f"ops.process_mms(site, {ctx.frame(task.source)}, recipients, cfg)")

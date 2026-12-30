@@ -12,10 +12,12 @@ from query import log_query
 
 {% if mongo %}
 def _read_mongo(sql: str) -> pd.DataFrame:
+    """Stop before executing a Mongo extraction that still needs a native reader."""
     raise NotImplementedError("Port the Mongo extraction before running")
 {% endif %}
 
 @log_query({{ step|repr }})
 def {{ entrypoint }}({{ params|join(", ") }}) -> pd.DataFrame:
+    {{ purpose|repr }}
 {{ body|indent(4, true) }}
     return {{ result }}

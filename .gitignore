@@ -178,6 +178,7 @@ secrets.yml
 
 /docs/*
 !/docs/docker-lan.md
+!/docs/fixture-compatibility-report.md
 
 
 /data

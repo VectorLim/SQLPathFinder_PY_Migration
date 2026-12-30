@@ -8,6 +8,7 @@ from . import convert_file
 
 
 def choose_file() -> str:
+    """Prompt for a workflow file and return an empty string if the picker is canceled."""
     import tkinter as tk
     from tkinter.filedialog import askopenfilename
 
@@ -23,6 +24,7 @@ def choose_file() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Convert the selected workflow, print its destination, and return a CLI exit code."""
     cli = argparse.ArgumentParser(description="Generate a standalone NG-ICMPCS SOIMS project.")
     cli.add_argument("input", nargs="?", help=".vg2 or exported .txt (opens picker if omitted)")
     cli.add_argument("-o", "--output-dir", help="Exact destination directory")

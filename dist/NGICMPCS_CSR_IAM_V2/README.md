@@ -26,7 +26,16 @@ the DataSyncX exception notifier after the run log is written.
 
 ## Review before running
 
+JMP and JSL steps are ignored. Supply any files they would have produced before running dependent steps.
 Verify SQL filters, actual column names, recipients and external paths. Review all writes and actions.
 Review source-specific facility and date literals in the SQL. These filters are retained verbatim.
+Where SOIMS replaces the legacy site bootstrap, its default configuration and exception notifier
+do not reproduce legacy missing-config, row-count or share-access emails. Confirm any required
+preflight checks and recipient routing with the deployment owner.
+
+Confirm how AED reports failed actions before enabling dATTB. A returned status is logged.
+If the call returns normally, the workflow continues to reporting and history updates.
+
+Verify that the site's MIPPATH resolves to the mounted MMS submission folder before enabling dMWF.
 
 - Verify lot_contain at the candidate IPM operation and supply '<<<dCCB>>>' before enabling AED.

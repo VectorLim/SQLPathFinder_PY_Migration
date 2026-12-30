@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import csv
 import os
 from datetime import datetime, timedelta, timezone
@@ -28,6 +30,7 @@ dATTB,N,Enable AED actions
 
 
 def get_base_path(site: str, env_mode: str) -> Path:
+    """Resolve the production mount or the configured host path for local testing."""
     if env_mode == "production":
         return Path(ICMPCS_MOUNT)
     paths = ops.load_site_var("ICMPCS_PATH")
@@ -37,6 +40,7 @@ def get_base_path(site: str, env_mode: str) -> Path:
 
 
 def setup_folders(site: str, env_mode: str) -> Path:
+    """Create missing site folders and files while preserving recipients and history."""
     site_dir = get_base_path(site, env_mode) / script_name / site
     for filename in ("CONFIG/email_list.txt", "HIST/HIST.txt"):
         path = site_dir / filename
@@ -47,6 +51,7 @@ def setup_folders(site: str, env_mode: str) -> Path:
 
 
 def get_site_tz(site: str) -> timezone:
+    """Convert the configured signed site offset into a fixed time zone."""
     offsets = ops.load_site_var("TZONE")
     if site not in offsets:
         raise RuntimeError(f"No TZONE entry for site {site}")
@@ -57,6 +62,7 @@ def get_site_tz(site: str) -> timezone:
 
 
 def read_config_values(site_dir: Path) -> dict[str, str]:
+    """Read the site CSV and default absent action switches to disabled."""
     path = site_dir / "CONFIG/config.txt"
     if not path.exists():
         with path.open("x", encoding="utf-8") as stream:
@@ -75,6 +81,7 @@ def read_config_values(site_dir: Path) -> dict[str, str]:
 def append_run_log(
     site: str, site_dir: Path, start_time: datetime, end_time: datetime, config: dict[str, str]
 ) -> None:
+    """Append site-local run times and action switches to VF_CE.txt."""
     switches = [config.get(name, "") for name in ACTION_SWITCHES]
     with (site_dir / "VF_CE.txt").open("a", newline="", encoding="utf-8") as stream:
         csv.writer(stream).writerow([start_time, end_time, site, *switches])
@@ -87,6 +94,7 @@ def handle(
     header: str | None = None,
     body: str | None = None,
 ) -> tuple[bool, str, str]:
+    """Initialize the site and record one run log entry even if the workflow fails."""
     print("SOIMS_HANDLER_INVOKED", flush=True)
     site = os.getenv("SITE", "").strip()
     if not site:
@@ -115,6 +123,7 @@ def _handle(
     site_dir: Path,
     cfg: dict[str, str],
 ) -> tuple[bool, str, str]:
+    """Run the translated workflow in source order and return the SOIMS result."""
     recipients = ops.load_recipients(site_dir)
 
     lot_for_csr_df = pd.DataFrame()

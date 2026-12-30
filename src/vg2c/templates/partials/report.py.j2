@@ -1,5 +1,6 @@
 {% if report %}
 def send_csr_report(ipm_df: pd.DataFrame, recipients: list[str], cfg: dict[str, str]) -> None:
+    """Email the selected screening results and applied configuration as HTML."""
     title = {{ report.title|repr }}
     intro = {{ report.intro|repr }}
     report = ipm_df.rename(columns=str.lower)

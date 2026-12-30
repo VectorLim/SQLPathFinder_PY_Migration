@@ -17,6 +17,30 @@ CROSS = re.compile(r"CrossTab->\[\[(\w+),\d+;:[YN]\]\]", re.I)
 JoinKeys = Tuple[str, str, List[Tuple[str, ...]]]
 
 
+def list_closings(sql: str, lists: list[re.Match[str]]) -> set[int]:
+    """Restore omitted predicate delimiters without consuming an enclosing subquery's close."""
+    if not lists:
+        return set()
+    code = re.sub(r"""'(?:''|[^'])*'|"[^"]*"|--[^\n]*|/\*.*?\*/""", "", sql, flags=re.S)
+    missing = code.count("(") - code.count(")")
+    pending = [
+        i
+        for i, item in enumerate(lists)
+        if sql[: item.start()].rstrip().lower().endswith("(" + item[3].lower())
+    ]
+    # Explicit closing parentheses are ambiguous only at a subquery boundary.
+    pending.sort(key=lambda i: sql[lists[i].end() :].lstrip().startswith(")"))
+    return set(pending[: max(0, missing)])
+
+
+def computed_functions(sql: str) -> set[str]:
+    """Find SQLite function calls outside literals, comments and quoted identifiers."""
+    code = re.sub(
+        r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[[^\]]*\]|--[^\n]*|/\*.*?\*/""", " ", sql, flags=re.S
+    )
+    return {name.upper() for name in re.findall(r"\b(\w+)\s*\(", code)}
+
+
 def merge_keys(task: Task) -> JoinKeys | None:
     """Only replace a projection over a single equijoin, never filtered business SQL."""
     sql = task.body
@@ -33,6 +57,19 @@ def merge_keys(task: Task) -> JoinKeys | None:
     )
     if not match or len(re.findall(r"\bJOIN\b", sql, re.I)) != 1:
         return None
+    projection = re.split(r"(?i)\bSELECT\b", sql[: match.start()])[-1]
+    projection = re.sub(r"(?i)^\s*(?:/\*L\d+\*/\s*)?(?:DISTINCT\s+)?", "", projection)
+    for item in re.split(r"\n\s*,", projection):
+        field = item.strip()
+        if CROSS.fullmatch(field):
+            continue
+        # The exporter wraps text columns solely to escape its delimited file transport.
+        if not re.fullmatch(
+            r"(?i)(?:\w+\.\[(\w+)\](?: AS \[\1\])?|"
+            r"(?:Replace\(){6}\w+\.\[(\w+)\],.*\) AS \[\2\])",
+            field,
+        ):
+            return None
     a, b = match[2], match[4]
     pairs = []
     for condition in re.split(r"\s+AND\s+", match[5].strip().rstrip(";"), flags=re.I):
@@ -189,15 +226,19 @@ def simplify_layers(sql: str) -> str:
         replacements.append((block.start(3), block.end(), "    " + select + "\n"))
     for start, end, value in sorted(replacements, reverse=True):
         sql = sql[:start] + value + sql[end:]
-    return sql
+    sql = re.sub(r"(?m)^FROM[ \t]*\n\([ \t]*\n(T_L\d+_Result)\n\)$", r"FROM \1", sql)
+    sql = re.sub(r"(?m)^(SELECT /\*L\d+\*/)[ \t]*\n +\*$", r"\1 *", sql)
+    return re.sub(r"(?m)^FROM[ \t]*\n\($", "FROM (", sql)
 
 
 def remote(
     task: Task, sql: str, imports: set[str], notes: list[str], changes: list[str]
 ) -> tuple[str, str]:
+    """Select a remote reader and add its imports and runtime schema substitutions."""
     node = task.node.upper()
     if task.mongo:
         notes.append("Mongo extraction needs a reviewed reader and site mapping before use.")
+        # templates/query_step.py.j2 provides the Mongo placeholder.
         return sql, "_read_mongo({sql})"
     if node in ("MARS", "EIMS", "RIMS"):
         reader = "MarsReader"
@@ -211,6 +252,7 @@ def remote(
         if node == "MARS":
             sql = re.sub(schema, ":schema.", sql, flags=re.I)
         else:
+            # templates/ops.py.j2 provides load_site_var.
             imports.add("from ops import load_site_var")
             sql = re.sub(schema, "{schema}.", sql, flags=re.I)
             changes.append(f"sql = sql.replace('{{schema}}', load_site_var({node!r})[site])")
@@ -225,20 +267,31 @@ def expand_pivots(
     changes: list[str],
     inputs: dict[str, str],
 ) -> str:
-    for marker in CROSS.finditer(sql):
+    """Expand crosstab markers into runtime column projections and normalize input aliases."""
+    original = sql
+    for marker in CROSS.finditer(original):
         alias = marker[1].lower()
         if alias not in pivots:
             raise ValueError(f"Missing crosstab definition for {alias}")
         frame = source(pivots[alias])
         token = "{columns_" + alias + "}"
-        sql = sql.replace(marker[0], token)
+        # Omit an absent measurement group instead of projecting a column named NULL.
+        has_comma = original[: marker.start()].rstrip().endswith(",")
+        if has_comma:
+            sql = re.sub(r",\s*" + re.escape(marker[0]), token, sql, count=1)
+        else:
+            sql = sql.replace(marker[0], token)
         changes.extend(
             [
                 f"columns = {frame}.columns["
                 f"{frame}.attrs.get('index_size', len({frame}.columns)):]",
                 f"""projection = ', '.join('{alias}."' + """
                 """col.replace('"', '""') + '"' for col in columns)""",
-                f"sql = sql.replace({token!r}, projection or 'NULL')",
+                (
+                    f"sql = sql.replace({token!r}, ', ' + projection if projection else '')"
+                    if has_comma
+                    else f"sql = sql.replace({token!r}, projection or 'NULL')"
+                ),
             ]
         )
     for alias, frame in list(inputs.items()):

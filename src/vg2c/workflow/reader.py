@@ -8,15 +8,18 @@ from collections.abc import Iterable, Iterator
 from pathlib import PureWindowsPath
 
 from ..source import Task
-from .model import Action, Comparison, Conditional, Loop, Stage, Step, identifier, key
+from .model import Action, Comparison, Conditional, ForLoop, Loop, Stage, Step, identifier, key
 from .patterns import (
     attach,
+    batch_loop,
     business_tasks,
     collect_report,
     deliveries,
     history_update,
+    numeric_loop,
     projection,
     report_for,
+    simplify_batches,
 )
 
 OPERATORS = {
@@ -34,23 +37,29 @@ SITE_INPUTS = {"configsets.csv", "configset.csv", "sites.csv", "site.csv", "macr
 
 
 def parse_test(args: list[str], rows: dict[str, str]) -> Comparison:
+    """Normalize an IF comparison operator and resolve its row-count binding."""
     left, operator, right = args
     op = OPERATORS.get(operator.upper())
     if not op:
         raise ValueError(f"Unsupported IF comparison {operator}")
-    return Comparison(left, op, right, rows.get(left.lower()))
+    numeric = operator.upper() not in {"EQS", "NES"} and bool(
+        re.search(r"(?i)spf-(?:loop-ctr|start|end|step)-", left)
+    )
+    return Comparison(left, op, right, rows.get(left.lower()), numeric)
 
 
 def normalize(tasks: list[Task], names: dict[str, str]) -> list[Step]:
+    """Build and name the structured workflow from source tasks."""
     stream = iter(deliveries(list(business_tasks(tasks))))
 
     def read_block(inherited: dict[str, str], *expected: str) -> tuple[list[Step], str | None]:
+        """Read one nested block with a private copy of its inherited row bindings."""
         rows = inherited.copy()
         reports: list[tuple[str, str]] = []
         steps: list[Step] = []
         for task in stream:
             kind = task.kind
-            if kind in ("ELSE", "END-IF", "END-MACRO"):
+            if kind in ("ELSE", "END-IF", "END-MACRO", "END-LOOP"):
                 if kind not in expected:
                     raise ValueError(f"Unmatched {kind}")
                 return steps, kind
@@ -67,6 +76,10 @@ def normalize(tasks: list[Task], names: dict[str, str]) -> list[Step]:
                 otherwise = read_block(rows, "END-IF")[0] if end == "ELSE" else None
                 block = Conditional(first, body, otherwise, connector, second)
                 steps.append(history_update(block) or block)
+            elif kind in ("RUN-LOOP", "FOR-LOOP"):
+                body, _ = read_block(rows, "END-LOOP")
+                build_loop = batch_loop if kind == "RUN-LOOP" else numeric_loop
+                steps.append(build_loop(task, body))
             elif kind == "START-MACRO":
                 source = task.args[0]
                 body, _ = read_block(rows, "END-MACRO")
@@ -76,13 +89,20 @@ def normalize(tasks: list[Task], names: dict[str, str]) -> list[Step]:
                 rows[task.args[1].lower()] = task.args[0]
             elif kind == "QUERY":
                 steps.append(projection(Stage(task)))
-            elif kind != "HTML-DELETE" and "JMP" not in kind:
+            elif kind != "HTML-DELETE":
                 if kind.startswith("HTML-"):
                     report = collect_report(task, reports)
                     if report is None:
                         continue
                     task = report
                 previous = steps[-1] if steps else None
+                # Publish a named result before waiting on an external producer.
+                if (
+                    kind in ("WAITFILE", "WAIT-FILE")
+                    and isinstance(previous, Stage)
+                    and previous.output
+                ):
+                    previous.export = True
                 if isinstance(previous, Action) and attach(previous, task):
                     continue
                 steps.append(report_for(previous, task) or task)
@@ -91,14 +111,39 @@ def normalize(tasks: list[Task], names: dict[str, str]) -> list[Step]:
         return steps, None
 
     steps, _ = read_block({})
+    simplify_batches(steps)
+    mark_outputs(steps)
     name_stages(list(walk(steps)), names)
     return steps
 
 
+def mark_outputs(steps: list[Step]) -> None:
+    """Keep the last named query in each terminal branch as a workflow deliverable."""
+    if not steps:
+        return
+    last = steps[-1]
+    if isinstance(last, Task) and last.kind == "HTML-REPORT" and len(steps) > 1:
+        previous = steps[-2]
+        if (
+            isinstance(previous, Stage)
+            and last.args
+            and key(previous.output) not in map(key, last.args)
+        ):
+            previous.export = True
+    if isinstance(last, ForLoop):
+        mark_outputs(last.body)
+    elif isinstance(last, Conditional):
+        mark_outputs(last.body)
+        mark_outputs(last.otherwise or [])
+    elif isinstance(last, Stage) and last.output:
+        last.export = True
+
+
 def walk(steps: Iterable[Step]) -> Iterator[Step]:
+    """Yield each workflow step before its nested steps."""
     for step in steps:
         yield step
-        if isinstance(step, (Conditional, Loop)):
+        if isinstance(step, (Conditional, Loop, ForLoop)):
             yield from walk(step.children())
 
 
@@ -106,6 +151,7 @@ RESERVED = set("site cfg work ops pd os query history creds sql_in_list".split()
 
 
 def name_stages(steps: list[Step], names: dict[str, str]) -> None:
+    """Assign unique Python identifiers from original names and output hints."""
     used = RESERVED.copy()
     csr_sources = {key(s.source) for s in steps if isinstance(s, Action) and s.kind == "CSR"}
     patterns = [(re.sub(r"<<<.*?>>>", "*", k), v) for k, v in names.items() if "<<<" in k]

@@ -5,10 +5,9 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from collections.abc import Callable
 from contextlib import closing
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 import pandas as pd
 
@@ -25,8 +24,11 @@ def log_query(step: str) -> Callable[[Callable[P, pd.DataFrame]], Callable[P, pd
     logger = pylog.icmpcslog()
 
     def decorate(query: Callable[P, pd.DataFrame]) -> Callable[P, pd.DataFrame]:
+        """Wrap a query while preserving its signature and metadata."""
+
         @wraps(query)
         def run(*args: P.args, **kwargs: P.kwargs) -> pd.DataFrame:
+            """Record the stage start and the number of rows returned."""
             logger.info(f"{step}: starting...")
             result = query(*args, **kwargs)
             logger.info(f"{step}: completed ({len(result)} rows)")
@@ -38,6 +40,7 @@ def log_query(step: str) -> Callable[[Callable[P, pd.DataFrame]], Callable[P, pd
 
 
 def creds() -> dict[str, str | None]:
+    """Prepare environment credentials for the DataSyncX readers."""
     username, password = os.getenv("username"), os.getenv("password")
     if username and password:
         os.environ[username.split("\\")[-1]] = password
@@ -45,6 +48,7 @@ def creds() -> dict[str, str | None]:
 
 
 def sql_in_list(values: pd.Series[Any], predicate: str) -> str:
+    """Quote distinct values and split long IN lists into groups of at most 1,000."""
     items = ["'" + str(v).replace("'", "''") + "'" for v in values.dropna().unique()]
     chunks = ("(" + ", ".join(items[i : i + 1000]) + ")" for i in range(0, len(items), 1000))
     return f" OR {predicate} ".join(chunks) or "(NULL)"
@@ -53,6 +57,7 @@ def sql_in_list(values: pd.Series[Any], predicate: str) -> str:
 def pivot(
     df: pd.DataFrame, header: str, value: str, agg: Literal["first", "min", "max", "sum"] = "first"
 ) -> pd.DataFrame:
+    """Reshape measurements into columns and retain the index width for later queries."""
     if df.empty:
         return df
     df = df.copy()
@@ -70,9 +75,18 @@ def pivot(
     return result
 
 
+Initializer = Callable[[sqlite3.Connection], None]
+
+
 def run_sqlite(
-    sql: str, *, setup: str = "", params: dict[str, str] | None = None, **tables: pd.DataFrame
+    sql: str,
+    *,
+    setup: str = "",
+    params: dict[str, str] | None = None,
+    configure: Initializer | tuple[Initializer, ...] = (),
+    **tables: pd.DataFrame,
 ) -> pd.DataFrame:
+    """Load frames into a private database, run setup SQL and return the final query."""
     script = re.sub(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", " ", setup + "\n" + sql, flags=re.S)
     sources = re.findall(r"(?i)\b(?:FROM|JOIN)\s+\[?(\w+)\]?(?:\s+(?:AS\s+)?(\w+))?", script)
     names = {name.lower() for name in tables}
@@ -83,6 +97,8 @@ def run_sqlite(
     script = re.sub(r"(?i)\b(?:AS|FROM|JOIN|ON|INTO|TABLE)\s+\[[^\]]+\]", " ", script)
     refs = re.findall(r"(?:(\w+)\.)?\[([^\]]+)\]", script)
     with closing(sqlite3.connect(":memory:")) as conn:
+        for initialize in (configure,) if callable(configure) else configure:
+            initialize(conn)
         for name, frame in tables.items():
             columns = {c.lower() for c in frame.columns}
             missing = {
@@ -94,9 +110,7 @@ def run_sqlite(
                     or (not alias and len(tables) == 1 and col.lower() not in outputs)
                 )
             }
-            if missing:
-                frame = frame.assign(**missing)
-            frame.to_sql(name, conn, index=False)
+            frame.assign(**missing).to_sql(name, conn, index=False)
         if setup:
             conn.executescript(setup)
         return pd.read_sql_query(sql, conn, params=params)

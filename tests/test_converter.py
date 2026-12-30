@@ -593,8 +593,16 @@ def test_exports(tmp_path, source):
     assert "pivot_table(" in code and "pd.merge(" in code
     assert "SQL_Get_CSV_List" not in code and ".tab" not in code
     assert "executescript(" in code and ".isin(hist_lots)" in code
-    # Keep the size budget independent of per-module compatibility imports.
-    assert len(code.replace("from __future__ import annotations\n\n", "").splitlines()) < 750
+    # Budget one purpose line per definition. Longer documentation still counts.
+    definitions = [
+        node
+        for path in files
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef))
+    ]
+    assert all(ast.get_docstring(node) for node in definitions)
+    lines = code.replace("from __future__ import annotations\n\n", "").splitlines()
+    assert len(lines) - len(definitions) < 750
     assert not (project / "legacy_win.py").exists()
     if source in (ROOT / "CSR_IAM_v2.txt", GOLD):
         query = project / "query"
@@ -817,7 +825,11 @@ def test_registration_rejects_duplicates_atomically(aliases):
 def test_copy_aliases_share_one_runtime_declaration(tmp_path, offline):
     import inspect
 
-    project = convert_file(ROOT / "examples/copy.txt", tmp_path / "copy")
+    text = block("/WRITE-FILE=Y\n/CSV=input.txt", "payload")
+    text += tool('COPY "input.txt" "renamed.txt"')
+    text += tool('SPFCOPY "input.txt" "staging"')
+    text += tool('ROBOCOPY "*.txt" "staging" "archive" "/MOV"')
+    project = build(tmp_path, text)
     review(project)
     main = (project / "main.py").read_text()
     assert main.count("ops.copy_files(") == 3
@@ -912,3 +924,505 @@ def test_frame_visibility_and_reassignment():
     assert frames.resolve("Lots.csv", (), plan) == "lots_df"
     assert plan.defaults == ["lots_df"]
     assert len(frames) == 1
+
+
+def test_actual_script_history_filter(tmp_path, offline, monkeypatch):
+    project = convert_file(ROOT / "tests/fixtures/actual_script.txt", tmp_path / "app")
+    review(project)
+    app = offline.load(project)
+    lookup = tmp_path / "MAOATM/Config/VF_POR_Cfg/ICM_PCS/ICMPCS_SUBPLANE_CSR_DLA"
+    lookup.mkdir(parents=True)
+    monkeypatch.setenv("MOUNT_AZATSHFS_INTEL_COM_AZATANALYSIS", str(tmp_path))
+    (lookup / "Product_Lookup.csv").write_text("site,prodgroup3\nKM,Example\n")
+    mars = offline.data.MarsReader.return_value
+    mars.read.return_value = pd.DataFrame()
+    assert app.handle() == (True, "Workflow completed", "")
+    assert "('Example')" in mars.read.call_args.kwargs["query"]
+    source = pd.DataFrame({"lot": ["001", "002"], "operation": ["A", "B"]})
+    first = app.query_intermediate_11(source, pd.DataFrame())
+    assert first["lot"].tolist() == ["001", "002"]
+    later = app.query_intermediate_11(source, pd.DataFrame({"lot": ["001"]}))
+    assert later[["lot", "DLA_operation"]].values.tolist() == [["002", "B"]]
+
+
+def test_new_icmpcs_history_list(tmp_path, offline):
+    project = convert_file(ROOT / "tests/fixtures/new_icmpcs.txt", tmp_path / "app")
+    review(project)
+    app = offline.load(project)
+    mars = offline.data.MarsReader.return_value
+    mars.read.return_value = pd.DataFrame({"LOT": ["002"]})
+    assert app.query_mars_data(pd.DataFrame(), "KM")["lot"].tolist() == ["002"]
+    assert "SELECT NULL FROM dual WHERE 1=0" in mars.read.call_args.kwargs["query"]
+    app.query_mars_data(pd.DataFrame({"lot": ["001"]}), "KM")
+    assert "('001')" in mars.read.call_args.kwargs["query"]
+    source = (project / "main.py").read_text()
+    assert not (project / "legacy_win.py").exists()
+    assert "range(0, len(bin4_df), 5000)" in source
+    assert "pd.concat(" in source and "pd.read_csv(" not in source
+
+
+def test_history_filter_preserves_different_projection(tmp_path, offline):
+    source = block(
+        "/ENGINE=SQLite\n/TABLE=screen.csv\n/CSV=names.csv",
+        "SELECT a.[name] FROM [screen] a WHERE NOT (a.[lot] IN "
+        'SQL_Get_CSV_List("HIST.csv", "1", "a.[lot] In"))',
+    )
+    app = offline.load(build(tmp_path, source))
+    screen = pd.DataFrame({"lot": ["001", "002"], "name": ["first", "second"]})
+    result = app.query_names(screen, pd.DataFrame({"lot": ["001"]}))
+    assert result.to_dict("records") == [{"name": "second"}]
+
+
+@pytest.mark.parametrize(
+    "source", sorted((ROOT / "tests/fixtures").rglob("*.txt")), ids=lambda p: p.stem
+)
+def test_fixture_projects(tmp_path, offline, monkeypatch, source):
+    """Import every export with isolated services and exercise real SQL and local outputs."""
+    from vg2c.workflow.patterns import business_tasks
+
+    project = convert_file(source, tmp_path / "project")
+    if source.stem.startswith("reflow"):
+        # The exported image paths are SQL data, including intentional UNC separators.
+        sql_module = next((project / "query").glob("q02_*.py"))
+        sql = next(
+            n.value.value
+            for n in ast.parse(sql_module.read_text()).body
+            if isinstance(n, ast.Assign) and n.targets[0].id == "SQL"
+        )
+        assert r"'\\' || nxr0.image_filer_address || '\'" in sql
+        assert "query/" in (project / "dockerfile").read_text()
+        assert "finally:" in (project / "main.py").read_text()
+    else:
+        review(project)
+    app = offline.load(project)
+    site = tmp_path / app.script_name / "KM"
+    tasks = list(business_tasks(load(source)[0]))
+    queries = [t for t in tasks if t.kind == "QUERY"]
+    assert len(list((project / "query").glob("q*.py"))) == len(queries)
+    name = source.stem
+    mount = tmp_path / "mount"
+    for prefix in ("KMAT", "PGAT", "VNAT", "AZAT"):
+        monkeypatch.setenv(f"MOUNT_{prefix}SHFS_INTEL_COM_{prefix}ANALYSIS", str(mount))
+    monkeypatch.setattr(sys.modules["config"], "OASYS", {"KM": "TEST_OWNER"}, raising=False)
+    tcb = mount / "MAOATM/KuAT/TCB"
+    tcb.mkdir(parents=True)
+    (tcb / "Yield Loss.csv").write_text("prod,lot\nA,001\n")
+    readers = [offline.data.MarsReader, offline.data.AriesReader, offline.data.OracleReader]
+    for reader in readers:
+        reader.return_value.read.return_value = pd.DataFrame()
+    if name in ("html_test", "TimeDelta", "hamizah"):
+        assert not (project / "legacy_win.py").exists()
+        assert "JMP and JSL steps are ignored" in (project / "README.md").read_text()
+    if name == "html_test":
+        with pytest.raises(FileNotFoundError):
+            app.handle()
+        offline.mail.assert_not_called()
+        (tcb / "atrms_percentage.csv").write_text("total_pcg,total_flag,ce%\n10,2,80%\n")
+        (tcb / "atrms_summary.csv").write_text("operation,pcg\n1204,Example\n")
+        (tcb / "atrms_raw.csv").write_text("raw\nexample\n")
+        assert app.handle()[0]
+        mail = offline.mail.call_args.kwargs
+        assert "80%" in mail["mail_content"] and "Example" in mail["mail_content"]
+        assert Path(mail["file"]) == tcb / "atrms_raw.csv"
+        return
+    if name == "TimeDelta":
+        (tcb / "TimeDelta.csv").write_text("lot,timedelta_max\n")
+    if name == "script_short":
+        with pytest.raises(FileNotFoundError):
+            app.handle()
+        (site / "input").mkdir()
+        for values in ("", "001\n", "001\n001\n002\n"):
+            (site / "input/ww_yield.csv").write_text("owner\n" + values)
+            assert app.handle()[0]
+            output = sorted(site.rglob("owner.csv"))[-1]
+            assert output.read_text().splitlines() == ["owner", *dict.fromkeys(values.splitlines())]
+        return
+    if name in ("script_another", "vietnam_test_python"):
+        dates = ["2025-01-01", "2025-01-07"] * 2
+        data = pd.DataFrame([[1, 1, 1, *dates]], columns=queries[0].options["HEADERS"].split(","))
+        offline.data.MarsReader.return_value.read.return_value = data
+        if name == "vietnam_test_python":
+            dash = mount / "MAOATM/VN/Applications/AE1Stop/EPOXY/Luc/Yield/Yield_DashBoard"
+            (dash / "Data Dashboard").mkdir(parents=True)
+            (dash / "QY.csv").write_text("report_name,eats_reports\nA,B\nA,B\n")
+            (dash / "Data Dashboard/ww_yield.csv").write_text(
+                "facility,prodgroup3,module,area,forum,owner\nKM,P,M,A,F,O\n"
+            )
+
+            def local_script(cmd, *, cwd, check):
+                """Supply local substitutes for the workbook and dashboard scripts."""
+                assert check
+                if Path(cmd[1]).name == "yield_dashboard.py":
+                    (cwd / "module_goal.csv").write_text("host_facility\nKM\n")
+                elif Path(cmd[1]).name == "ref.py":
+                    assert (cwd / "owner.csv").read_text().splitlines() == ["owner", "O"]
+                    assert "Yes" in (cwd / "facility.csv").read_text()
+
+            monkeypatch.setattr(app.subprocess, "run", local_script)
+        assert app.handle()[0]
+        if name == "script_another":
+            assert "2025-01-01 12:00:00" in next(site.rglob("calendar_ref.csv")).read_text()
+        else:
+            assert len((dash / "QY.csv").read_text().splitlines()) == 2
+        return
+    if name == "actual_script":
+        folder = mount / "MAOATM/Config/VF_POR_Cfg/ICM_PCS/ICMPCS_SUBPLANE_CSR_DLA"
+        folder.mkdir(parents=True)
+        (folder / "Product_Lookup.csv").write_text("site,prodgroup3\nKM,A\n")
+        left = pd.DataFrame({"visual_id": ["v"], "carrier_x": ["2"], "carrier_y": ["3"]})
+        right = pd.DataFrame({"visual_id_1": ["v"], "entity": ["E"], "bond_station": ["B"]})
+        result = app.query_csr_server_ois_subplane(left, right)
+        assert result["Entity_BS_X_Y"].tolist() == ["E_B_2_3"]
+    assert app.handle()[0]
+    assert not offline.client.called
+    if name in ("new_icmpcs", "maxlidheight", "actual_script", "hamizah"):
+        expected = ["Product_Lookup.csv"] if name == "actual_script" else []
+        assert [p.name for p in site.rglob("*.csv")] == expected
+    if name == "hamizah":
+        # Two ordinary routes and one alternate route exercise both one-row loops.
+        for node, reader in zip(("MARS", "ARIES"), readers[:2]):
+            responses = []
+            for branch in (queries[:15], queries[16:23], queries[16:23], queries[25:32]):
+                for task in branch:
+                    if task.node.upper() != node:
+                        continue
+                    row = {c: "L" for c in task.options["HEADERS"].split(",")}
+                    if "CTHEADER" in task.options:
+                        row[task.options["CTHEADER"]] = "measurement"
+                    if task is queries[8]:
+                        responses.append(
+                            pd.DataFrame([dict(row, int_op=op) for op in ("2303", "2100", "2101")])
+                        )
+                    else:
+                        responses.append(pd.DataFrame([row]))
+            reader.return_value.read.side_effect = responses
+        assert app.handle()[0]
+        assert not list(site.rglob("MyInput.txt"))
+        for filename, count in (("complete_data.csv", 2), ("complete_data_int.csv", 1)):
+            result = pd.read_csv(next(site.rglob(filename)))
+            assert result["tcb_lot"].tolist() == ["L"] * count
+            assert "measurement" in result
+    if name == "TimeDelta":
+        assert next(site.rglob("timestamp_raw.csv")).is_file()
+        offline.mail.assert_not_called()
+        supplied = "lot,timedelta_max\nEXTERNAL,27\n"
+        (tcb / "TimeDelta.csv").write_text(supplied)
+        assert app.handle()[0]
+        assert (tcb / "TimeDelta.csv").read_text() == supplied
+        assert "EXTERNAL" in offline.mail.call_args.kwargs["mail_content"]
+        offline.mail.assert_called_once()
+    elif name == "tcb_yield":
+        assert "001" in next(site.rglob("report.html")).read_text()
+        assert len(next(site.rglob("Yield.tab")).read_text().splitlines()[0].split("\t")) == 8
+    elif name not in ("hamizah", "new_icmpcs", "maxlidheight", "actual_script"):
+        path = next(site.rglob(queries[-1].output))
+        sep = "\t" if path.suffix == ".tab" else ","
+        assert pd.read_csv(path, sep=sep).empty
+        for count in (1, 2):
+            for reader in readers:
+                reader.return_value.read.reset_mock()
+            for node, reader in zip(("MARS", "ARIES", "OASYS"), readers):
+                frames = []
+                for t in queries:
+                    if t.node.upper() != node:
+                        continue
+                    labels = t.options["HEADERS"].split(",")
+                    frame = pd.DataFrame({col: [str(i) for i in range(count)] for col in labels})
+                    if "CTHEADER" in t.options:
+                        frame[t.options["CTHEADER"]] = (
+                            "metric_" + t.options["CTARRAY"].split(",")[0]
+                        )
+                    frames.append(frame)
+                reader.return_value.read.side_effect = frames
+            assert app.handle()[0]
+            path = sorted(site.rglob(queries[-1].output))[-1]
+            result = pd.read_csv(path, sep=sep)
+            assert len(result) == count
+            assert "NULL" not in result.columns
+    first = next(t for t in queries if not t.sqlite)
+    reader = readers[["MARS", "ARIES", "OASYS"].index(first.node.upper())]
+    reader.return_value.read.side_effect = RuntimeError("offline failure")
+    with pytest.raises(RuntimeError, match="offline failure"):
+        app.handle()
+    assert (site / "VF_CE.txt").is_file()
+
+
+@pytest.mark.parametrize("stem", ["new_icmpcs", "maxlidheight"])
+def test_batch_screening(tmp_path, offline, monkeypatch, stem):
+    """Verify source-size boundaries, sparse pivots, statistics and error propagation."""
+    project = convert_file(ROOT / f"tests/fixtures/{stem}.txt", tmp_path / "app")
+    app = offline.load(project)
+    mars = offline.data.MarsReader.return_value.read
+    aries = offline.data.AriesReader.return_value.read
+    lot = pd.DataFrame({"lot": ["L"]})
+    moved = pd.DataFrame({"lot_1": ["L"], "operation": ["1266"], "transaction": ["MVIN"]})
+    base = dict(lot="L", operation="2090", prodgroup3="P", test_end_date="2026", tester_id="T")
+    bins = pd.DataFrame(
+        [dict(base, visual_id=str(i), test_name="BINCODE", all_value="4") for i in range(8)]
+    )
+    heights = pd.DataFrame(
+        [
+            dict(base, visual_id=str(i), test_name=k, all_value=str(v))
+            for i, v in enumerate([1] * 7 + [99])
+            for k in ("MAXLIDHEIGHT", "MINLIDHEIGHT")
+        ]
+    )
+    mars.side_effect = [lot, moved]
+    aries.side_effect = [bins, heights]
+    screen = Mock(wraps=app.query_maxlidheight_screen)
+    flag = Mock(wraps=app.query_maxlidheight_flag)
+    monkeypatch.setattr(app, "query_maxlidheight_screen", screen)
+    monkeypatch.setattr(app, "query_maxlidheight_flag", flag)
+    assert app.handle()[0]
+    assert flag.call_args.args[0]["visual_id"].tolist() == ["7"]
+    assert "('0', '1', '2', '3', '4', '5', '6', '7')" in aries.call_args.kwargs["query"]
+    site = tmp_path / app.script_name / "KM"
+    assert [p.name.lower() for p in site.rglob("*.csv")] == ["maxlidheight_flag.csv"]
+    mars.side_effect = None
+    mars.return_value = pd.DataFrame()
+    fetch = Mock(side_effect=lambda chunk, site: pd.DataFrame({"id": [chunk.iloc[0, 0]]}))
+    monkeypatch.setattr(app, "query_maxlidheight_temp", fetch)
+    screen.side_effect = lambda *args: pd.DataFrame()
+    flag.side_effect = lambda *args: pd.DataFrame()
+    for count, sizes in [
+        (0, []),
+        (1, [1]),
+        (5000, [5000]),
+        (10000, [5000, 5000]),
+        (10001, [5000, 5000, 1]),
+    ]:
+        fetch.reset_mock()
+        screen.reset_mock()
+        monkeypatch.setattr(
+            app, "query_bin4", lambda *args, n=count: pd.DataFrame({"id": range(n)})
+        )
+        assert app.handle()[0]
+        assert [len(call.args[0]) for call in fetch.call_args_list] == sizes
+        if count:
+            assert screen.call_args.args[1]["id"].tolist() == list(range(0, count, 5000))
+        else:
+            screen.assert_not_called()
+    screen.reset_mock()
+    fetch.side_effect = lambda *args: pd.DataFrame()
+    assert app.handle()[0]
+    screen.assert_not_called()
+    fetch.side_effect = [pd.DataFrame({"id": [1]}), RuntimeError("batch failed")]
+    with pytest.raises(RuntimeError, match="batch failed"):
+        app.handle()
+    screen.assert_not_called()
+
+
+def test_append_and_batch_duplicates(tmp_path, offline):
+    """Retain duplicate observations and handle a missing local append destination."""
+    source = block("/ENGINE=SQLite\n/CSV=ids.csv", "SELECT '01' AS id UNION ALL SELECT '01'")
+    source += tool("{RUN-LOOP} ids.csv slice.csv 1 N") + tool("{START-MACRO} slice.csv Y")
+    source += block("/ENGINE=SQLite\n/TABLE=slice.csv\n/CSV=part.csv", "SELECT [id] FROM [slice]")
+    source += tool("SMARTAPPEND all.csv part.csv") + tool("{END-MACRO}") + tool("{END-LOOP}")
+    source += tool("SMARTAPPEND other.csv all.csv") + tool("SMARTAPPEND other.csv all.csv")
+    app = offline.load(build(tmp_path, source))
+    assert app.handle()[0]
+    work = next((tmp_path / app.script_name / "KM/output").iterdir())
+    assert (work / "all.csv").read_text().splitlines() == ["id", "01", "01"]
+    assert (work / "other.csv").read_text().splitlines() == ["id"] + ["01"] * 4
+    assert not (work / "slice.csv").exists()
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        ["{END-LOOP}"],
+        ["{RUN-LOOP} in.csv out.csv 3"],
+        ["{RUN-LOOP} in.csv out.csv 0", "{END-LOOP}"],
+    ],
+)
+def test_invalid_batches(tmp_path, markers):
+    """Reject malformed or non-progressing batch loops before publishing."""
+    with pytest.raises(ValueError, match="LOOP"):
+        build(tmp_path, "".join(map(tool, markers)))
+
+
+def test_incremental_remote_lists(tmp_path, offline):
+    """Chunk distinct non-null inputs and reuse each chunk in repeated predicates."""
+    source = block("/ENGINE=SQLite\n/CSV=ids.csv", "SELECT 1 AS id")
+    predicate = '(a.id In SQL_Get_CSV_List("ids.csv->2", id, "a.id In")'
+    source += block(
+        "/NODE=KM.ARIES\n/CSV=result.csv", f"SELECT * FROM t a WHERE {predicate} OR {predicate}"
+    )
+    app = offline.load(build(tmp_path, source))
+    read = offline.data.AriesReader.return_value.read
+    read.side_effect = [pd.DataFrame({"K": [1]}), pd.DataFrame({"K": [2]})]
+    result = app.query_result(pd.DataFrame({"id": ["A", "B", "A", None, "O'H"]}), "KM")
+    assert result["k"].tolist() == [1, 2]
+    first, second = [call.kwargs["query"] for call in read.call_args_list]
+    assert first.count("('A', 'B')") == 2
+    assert second.count("('O''H')") == 2
+    assert app.query_result(pd.DataFrame({"id": [None]}), "KM").empty
+    assert read.call_count == 2
+
+
+def test_remote_sql_delimiters():
+    """Check exported remote templates without counting quoted or commented delimiters."""
+    import re
+
+    from vg2c.planner import plan_workflow
+
+    for source in [*sorted((ROOT / "tests/fixtures").rglob("*.txt")), ROOT / "CSR_IAM_v2.txt"]:
+        for query in plan_workflow(normalize(*load(source))).queries:
+            if query.engine == "SQLite":
+                continue
+            sql = query.template["constants"]["SQL"]
+            code = re.sub(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", "", sql, flags=re.S)
+            assert code.count("(") == code.count(")"), (source, query.module)
+            assert "SQL_Get_CSV_List" not in code and "<<<" not in code
+
+
+def test_statistical_aggregates():
+    """Verify interpolation, sample deviation, singleton and null groups."""
+    from vg2c.templates.query_init import run_sqlite
+    from vg2c.templates.query_statistics import register_statistics
+
+    values = pd.DataFrame({"k": ["a"] * 4 + ["b", "c"], "v": [1, 2, None, 7, 10, None]})
+    result = run_sqlite(
+        "SELECT P50(v), P75(v), STDEV(v) FROM samples GROUP BY k ORDER BY k",
+        configure=register_statistics,
+        samples=values,
+    )
+    assert result.iloc[0].tolist() == pytest.approx([2, 4.5, (31 / 3) ** 0.5])
+    assert result.iloc[1, 0] == 10 and pd.isna(result.iloc[1, 2])
+    assert result.iloc[2].isna().all()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0 4 2 1", ["4.0", "2.0", "0.0"]),
+        ("0 4 2 1 N", ["0.0", "2.0", "4.0"]),
+        ("1 2 0.5 1 N", ["1.0", "1.5", "2.0"]),
+        ("0 2 0 1", []),
+        ('2 5 1 1 Y "Version 1"', ["2"]),
+    ],
+)
+def test_numeric_for_loop(tmp_path, offline, args, expected):
+    """Test inclusive numeric iteration and case-insensitive SQL and file substitutions."""
+    source = tool("{FOR-LOOP} " + args)
+    source += block(
+        "/ENGINE=SQLite\n/CSV=counter_<<<spf-loop-ctr-1>>>.csv",
+        "SELECT '<<<SPF-LOOP-CTR-1>>>' AS counter, <<<spf-step-1-int>>> AS stride",
+    )
+    source += tool("{END-LOOP}")
+    project = build(tmp_path, source)
+    main = (project / "main.py").read_text()
+    assert "for loop_1_counter in " in main and "legacy_win" not in main
+    app = offline.load(project)
+    observed = Mock(wraps=app.query_counter)
+    app.query_counter = observed
+    assert app.handle()[0]
+    assert [c.args[0]["spf-loop-ctr-1"] for c in observed.call_args_list] == expected
+    site = tmp_path / app.script_name / "KM"
+    assert sorted(p.stem for p in site.rglob("counter_*.csv")) == sorted(
+        "counter_" + v for v in expected
+    )
+    for value in expected:
+        path = next(site.rglob("counter_" + value + ".csv"))
+        assert path.read_text().splitlines()[1].split(",")[0] == value
+
+
+def test_numeric_and_batch_loops(tmp_path, offline, monkeypatch):
+    """Nest a batch under a numeric loop and continue only on explicitly trapped failures."""
+    source = block("/ENGINE=SQLite\n/CSV=ids.csv", "SELECT 1 AS id UNION ALL SELECT 2")
+    source += tool("{FOR-LOOP} 1 2 1 2 N") + tool("{RUN-LOOP} ids.csv slice.csv 1 Y")
+    source += block(
+        "/ENGINE=SQLite\n/TABLE=slice.csv\n/CSV=step.csv",
+        "SELECT [id], <<<spf-loop-ctr-2-int>>> AS iteration FROM [slice]",
+    )
+    source += tool("SMARTAPPEND results.csv step.csv") + tool("{END-LOOP}") + tool("{END-LOOP}")
+    app = offline.load(build(tmp_path, source))
+    query = app.query_step
+
+    def fail_first(frame, cfg):
+        """Simulate a recoverable failure at the first input of each pass."""
+        if frame["id"].iat[0] == 1:
+            raise RuntimeError("mocked failure")
+        return query(frame, cfg)
+
+    monkeypatch.setattr(app, "query_step", fail_first)
+    assert app.handle()[0]
+    assert offline.logger.exception.call_count == 2
+    output = next((tmp_path / app.script_name / "KM").rglob("results.csv"))
+    assert pd.read_csv(output).values.tolist() == [[2, 1], [2, 2]]
+
+
+def test_computed_expression_functions(tmp_path, offline):
+    """Exercise scalar and grouped SQLite expressions in a generated query."""
+    source = block(
+        "/ENGINE=SQLite\n/CSV=expressions.csv",
+        r"""
+    CREATE TABLE sample(v, label);
+    INSERT INTO sample VALUES (1,'AbC12'),(3,'AbC12'),(NULL,'AbC12');
+    SELECT SPFRegexSearch('[a-z]+',label,2) AS found,
+           SPFRegexReplace('[0-9]',label,'X',1,0) AS replaced,
+           SPFPrepLikeValue('ab\_') AS escaped, SPFPrepLikeValue('a_b') AS wildcard,
+           JsonValue(NULL) AS encoded, JsonKeyValPair('key',2) AS member,
+           VAR(v) AS variance, P50(v) AS middle,
+           CASE WHEN AVG(v) > 1 THEN UPPER(label) END AS computed
+    FROM sample GROUP BY label
+    """,
+    )
+    app = offline.load(build(tmp_path, source))
+    assert app.query_expressions().iloc[0].tolist() == [
+        "AbC",
+        "AbCX2",
+        r"ab\_%",
+        "a_b",
+        "null",
+        '"key":2',
+        2,
+        2,
+        "ABC12",
+    ]
+
+
+def test_lob_expression_scope(tmp_path, offline):
+    """Decode a local blob while rejecting an output outside the current run."""
+    source = block(
+        "/ENGINE=SQLite\n/CSV=files.csv",
+        "SELECT SPFWriteLOBToFile('SGk=', 'ok.bin') AS ok, "
+        "SPFWriteLOBToFile('SGk=', '../outside.bin') AS denied",
+    )
+    app = offline.load(build(tmp_path, source))
+    assert app.handle()[0]
+    path = next((tmp_path / app.script_name / "KM").rglob("files.csv"))
+    assert (path.parent / "ok.bin").read_bytes() == b"Hi"
+    assert not (path.parent.parent / "outside.bin").exists()
+    assert "Fail" in path.read_text()
+
+
+def test_jmp_is_ignored(tmp_path, offline):
+    """Exclude JMP utility, program and script assets while preserving unrelated writes."""
+    source = tool("Chart-In-JMP.va ignored") + block("/JSL=Y", "ignored-code")
+    source += block("/WRITE-FILE=Y\n/CSV=example.jsl", "ignored-code")
+    assert parse(source) == []
+    source += block("/WRITE-FILE=Y\n/CSV=keep.txt", "retained")
+    project = build(tmp_path, source)
+    assert not (project / "legacy_win.py").exists()
+    assert all("ignored-code" not in path.read_text() for path in project.rglob("*.py"))
+    assert offline.load(project).handle()[0]
+    assert next((tmp_path / "NGICMPCS_MY_TASK").rglob("keep.txt")).read_text() == "retained"
+
+
+def test_numeric_loop_condition_and_job_time(tmp_path, offline):
+    """Compare numeric counters numerically and keep one UTC job time across passes."""
+    source = tool("{FOR-LOOP} 9 11 1 3 N") + tool("{IF-THEN} <<<spf-loop-ctr-3>>> GT 9")
+    source += block(
+        "/ENGINE=SQLite\n/CSV=pass_<<<spf-loop-ctr-3-int>>>.csv",
+        "SELECT datetime('<<<spf-job-start-gmt-time>>>') AS started, "
+        "<<<spf-start-3>>> AS low, <<<spf-end-3>>> AS high, <<<spf-step-3>>> AS step",
+    )
+    source += tool("{END-IF}") + tool("{END-LOOP}")
+    app = offline.load(build(tmp_path, source))
+    assert app.handle()[0]
+    files = sorted((tmp_path / app.script_name / "KM").rglob("pass_*.csv"))
+    assert [f.name for f in files] == ["pass_10.csv", "pass_11.csv"]
+    rows = pd.concat([pd.read_csv(f) for f in files])
+    assert rows.started.nunique() == 1
+    assert rows[["low", "high", "step"]].values.tolist() == [[9, 11, -1], [9, 11, 0]]

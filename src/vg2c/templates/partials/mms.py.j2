@@ -1,5 +1,6 @@
 {% if mms %}
 def process_mms(site: str, source: pd.DataFrame, recipients: list[str], cfg: dict[str, str]) -> None:
+    """Write the mapped workflow file to the site submission folder when enabled."""
     if cfg.get("dMWF") != "Y":
         logger.info("dMWF=N: skipping MMS workflow submission")
         return

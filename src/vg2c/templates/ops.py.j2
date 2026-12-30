@@ -26,6 +26,7 @@ logger = pylog.icmpcslog()
 {% endif %}
 
 def get_env_mode() -> str:
+    """Validate the environment before selecting a SOIMS client."""
     mode = os.getenv("ENV_MODE", "production").strip().lower()
     if mode not in ("production", "test"):
         raise ValueError("ENV_MODE must be production or test")
@@ -33,6 +34,7 @@ def get_env_mode() -> str:
 
 
 def load_site_var(name: str) -> dict[str, Any]:
+    """Read site mappings directly in production or through the local helper."""
     if get_env_mode() == "production":
         import config
 
@@ -45,6 +47,7 @@ def load_site_var(name: str) -> dict[str, Any]:
 
 {% if mail %}
 def load_recipients(site_dir: Path) -> list[str]:
+    """Read operational recipients and fall back to the configured email list."""
     addresses = (site_dir / "CONFIG/email_list.txt").read_text(encoding="utf-8-sig")
     recipients = addresses.replace(",", " ").replace(";", " ").split()
     if recipients:

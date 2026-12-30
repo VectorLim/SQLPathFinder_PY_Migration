@@ -17,6 +17,7 @@ from .workflow.reader import normalize
 def convert_file(
     input_path: str | Path, output_dir: str | Path | None = None, script_name: str | None = None
 ) -> Path:
+    """Compile a workflow, publish the validated project, and return its destination."""
     source = Path(input_path).resolve(strict=True)
     name = identifier(script_name or source.stem).upper()
     if not name.startswith("NGICMPCS_"):

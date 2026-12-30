@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import pandas as pd
 
 from query import log_query, run_sqlite
@@ -48,21 +50,13 @@ DROP TABLE IF EXISTS T_L0_Init;
 """
 
 SQL = """
-SELECT /*L3*/
-    *
-FROM
-(
-SELECT /*L2*/
-    *
+SELECT /*L3*/ *
+FROM (
+SELECT /*L2*/ *
          ,CASE WHEN  [NCO_Risk]  = '1' OR  [VIDCount] < 2 THEN '1' ELSE '0' END AS [FlagLot]
-FROM
-(
-SELECT /*L1*/
-    *
-FROM
-(
-T_L0_Result
-)
+FROM (
+SELECT /*L1*/ *
+FROM T_L0_Result
 WHERE
               [NCO_Risk] = '1'
 ) t /*L1*/
@@ -75,5 +69,6 @@ WHERE
 
 @log_query("Step 04 [ipm_data]")
 def query_ipm_data(parmi_ipm_raw: pd.DataFrame) -> pd.DataFrame:
-    df = run_sqlite(SQL, setup=SETUP, parmi_ipm_raw=parmi_ipm_raw)
-    return df
+    "Run the SQLite query for ipm_data."
+
+    return run_sqlite(SQL, setup=SETUP, parmi_ipm_raw=parmi_ipm_raw)

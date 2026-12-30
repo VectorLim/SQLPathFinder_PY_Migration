@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import pandas as pd
 import pylog
 from datasyncx import MarsReader
@@ -60,8 +62,8 @@ WHERE
 
 @log_query("Step 01 [mars_data]")
 def query_mars_data(site: str) -> pd.DataFrame:
+    "Run the MARS query for mars_data."
     df: pd.DataFrame = MarsReader(**creds()).read(site=site, query=SQL)
     pylog.icmpcslog().info(f"Step 01 [mars_data]: MARS returned ({len(df)} rows)")
-    if not df.empty:
-        df.columns = df.columns.str.lower()
+    df.columns = [col.lower() for col in df.columns]
     return df

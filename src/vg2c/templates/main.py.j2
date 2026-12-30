@@ -31,6 +31,7 @@ def handle(
     job_id: str | None = None, context: str | None = None,
     header: str | None = None, body: str | None = None,
 ) -> tuple[bool, str, str]:
+    """Initialize the site and record one run log entry even if the workflow fails."""
     print("SOIMS_HANDLER_INVOKED", flush=True)
     site = os.getenv("SITE", "").strip()
     if not site:
@@ -42,7 +43,8 @@ def handle(
     config: dict[str, str] = {}
     try:
         config = read_config_values(site_dir)
-        switches = {k: config[k] for k in ACTION_SWITCHES}
+{% if job_start_gmt %}        config["spf-job-start-gmt-time"] = start_time.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+{% endif %}        switches = {k: config[k] for k in ACTION_SWITCHES}
         logger.info(f"Starting {script_name} site={site}, ENV_MODE={env_mode}, switches={switches}")
         return _handle(job_id, context, header, body, site=site, site_dir=site_dir, cfg=config)
     finally:
@@ -52,6 +54,7 @@ def handle(
 def _handle(
     job_id: str | None, context: str | None, header: str | None, body: str | None, *, site: str, site_dir: Path, cfg: dict[str, str]
 ) -> tuple[bool, str, str]:
+    """Run the translated workflow in source order and return the SOIMS result."""
 {% if mail %}    recipients = ops.load_recipients(site_dir)
 {% endif %}
 {% if files %}

@@ -1,5 +1,7 @@
 """Local Docker bridge to SOIMS v1.5. This connects to real services."""
 
+from __future__ import annotations
+
 import json
 import os
 from collections.abc import Callable
@@ -11,11 +13,15 @@ RESULT_MARKER = "__RESULT__"
 
 
 class Function_import:
+    """Access SOIMS configuration and client methods through the local Docker image."""
+
     def __init__(self, facility: str) -> None:
+        """Bind helper calls to the requested facility and local Docker daemon."""
         self.facility = facility
         self.client = docker.from_env()
 
     def _exec(self, code: str) -> dict[str, object]:
+        """Run one helper program in a disposable container and decode its result mapping."""
         # Keep credentials out of the command and use a private, disposable helper.
         env = {k: os.environ[k] for k in ("API_KEY", "API_CONFIG") if k in os.environ}
         program = (
@@ -42,12 +48,16 @@ class Function_import:
         return result
 
     def import_remote_variable(self, module_name: str, variable_name: str) -> dict[str, object]:
+        """Read a named configuration mapping from the helper image."""
         return self._exec(f"import {module_name}\nresult = {module_name}.{variable_name}")
 
     def import_remote_method(
         self, module_name: str, class_name: str, method_name: str
     ) -> Callable[..., dict[str, object]]:
+        """Build a positional proxy for a site-specific client method."""
+
         def call(*args: object) -> dict[str, object]:
+            """Serialize arguments and invoke the selected method in a fresh container."""
             return self._exec(
                 f"from {module_name} import {class_name}\n"
                 f"from config import MARS\n"

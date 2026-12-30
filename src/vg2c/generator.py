@@ -27,6 +27,7 @@ STATIC = {
 
 
 def copy_scaffold(root: Path) -> None:
+    """Create the staging directory and copy the static project files into it."""
     root.mkdir()
     (root / "query").mkdir()
     for folder in ("config", ".github"):
@@ -53,16 +54,20 @@ def declaration(operation: Operation) -> str:
 
 
 def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
+    """Render query modules, operations, the entry point, and project files from the plan."""
     env = Environment(
         loader=FileSystemLoader(TEMPLATES), undefined=StrictUndefined, keep_trailing_newline=True
     )
     env.filters["repr"] = repr
 
     def render(file: str, template: str | None = None, **context: object) -> None:
+        """Render one Jinja template to a UTF-8 file with a trailing newline."""
         content = env.get_template((template or file) + ".j2").render(**context)
         (root / file).write_bytes((content.rstrip() + "\n").encode("utf-8"))
 
     copy_scaffold(root)
+    for helper in sorted(plan.query_helpers):
+        shutil.copyfile(TEMPLATES / f"query_{helper}.py", root / f"query/{helper}.py")
     for query in plan.queries:
         render(f"query/{query.module}.py", "query_step.py", **query.template)
     render(
@@ -84,6 +89,7 @@ def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
         "main.py",
         name=name,
         workflow=plan.workflow,
+        job_start_gmt=plan.job_start_gmt,
         imports=sorted(plan.imports),
         mail=plan.mail,
         files=plan.files,
@@ -91,13 +97,27 @@ def render_project(root: Path, name: str, plan: ProjectPlan) -> None:
         defaults=plan.defaults,
         candidates=plan.candidates,
     )
-    render("requirements.txt", html="html_report" in plan.operations)
+    render(
+        "requirements.txt",
+        html="html_report" in plan.operations,
+        excel=any(
+            "read_excel(" in script or "to_excel(" in script for script in plan.assets.values()
+        ),
+    )
     render("dockerfile", legacy=plan.stubs, assets=plan.assets)
     stages = [(q.module, q.entrypoint, q.engine) for q in plan.queries]
-    render("README.md", name=name, stages=stages, notes=list(dict.fromkeys(plan.notes)))
+    render(
+        "README.md",
+        name=name,
+        stages=stages,
+        notes=list(dict.fromkeys(plan.notes)),
+        csr=plan.csr,
+        mms=plan.mms,
+    )
 
 
 def check_declarations(tree: ast.Module) -> None:
+    """Reject duplicate top-level function names in the generated operations module."""
     names = set()
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef):
@@ -108,6 +128,7 @@ def check_declarations(tree: ast.Module) -> None:
 
 
 def validate(root: Path) -> None:
+    """Parse generated Python and run Ruff import fixes and formatting."""
     for file in root.rglob("*.py"):
         tree = ast.parse(file.read_text(encoding="utf-8"), filename=file.name)
         if file == root / "ops.py":
@@ -133,5 +154,6 @@ def validate(root: Path) -> None:
 
 
 def generate(root: Path, name: str, plan: ProjectPlan) -> None:
+    """Render and validate a project before its staging directory is published."""
     render_project(root, name, plan)
     validate(root)

@@ -1,7 +1,7 @@
-"""These calls are intentionally inert pending a reviewed portable implementation."""
+"""Stop at Windows commands that still require a portable implementation."""
 {% for name, raw in stubs.items() %}
 
 def {{ name }}(*args: object) -> None:
     {{ ("TODO: Port legacy Windows call: " + raw)|repr }}
-    pass
+    raise NotImplementedError("Port legacy Windows command {{ name }} before running")
 {% endfor %}

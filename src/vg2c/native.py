@@ -32,6 +32,7 @@ def step_names(text: str) -> dict[str, str]:
 
 
 def executable() -> Path:
+    """Locate the installed SQLPathFinder executable or raise if it is unavailable."""
     home = Path(os.getenv("SQLPATHFINDER_HOME") or Path.home() / "My Programs/SQLPathFinder3")
     exe = (home / "sqlpathfinder3.exe").resolve()
     if not exe.is_file():
@@ -42,6 +43,7 @@ def executable() -> Path:
 
 
 def transcribe(source: Path) -> bytes:
+    """Export a native workflow through /SPFSQL and return the nonempty export bytes."""
     exe = executable()
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "workflow.txt"

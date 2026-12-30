@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import pandas as pd
 import pylog
 from datasyncx import AriesReader
@@ -44,6 +46,7 @@ GROUP BY
 
 @log_query("Step 02 [aries_data]")
 def query_aries_data(mars_data: pd.DataFrame, site: str) -> pd.DataFrame:
+    "Pivot the query results into one column per measurement."
     if mars_data.empty:
         return pd.DataFrame()
     sql = SQL

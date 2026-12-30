@@ -1,5 +1,6 @@
 {% if history %}
 def read_history(hist_path: Path) -> pd.DataFrame:
+    """Load prior lots as strings, treating missing or blank history as a first run."""
     try:
         history = pd.read_csv(hist_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     except (FileNotFoundError, pd.errors.EmptyDataError):
@@ -9,6 +10,7 @@ def read_history(hist_path: Path) -> pd.DataFrame:
 
 
 def update_history(hist_path: Path, history_df: pd.DataFrame, new_lots_df: pd.DataFrame) -> pd.DataFrame:
+    """Merge unique lots and atomically replace the site history file."""
     if len(history_df.columns):
         new_lots_df = new_lots_df.rename(columns={new_lots_df.columns[0]: history_df.columns[0]})
     previous = history_df.drop_duplicates()
